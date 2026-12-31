@@ -12,6 +12,7 @@ struct PopupView: View {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").font(.title3).foregroundStyle(.secondary)
                 SearchField(text: $popup.query, placeholder: popup.direction == .output ? "Search outputs" : "Search microphones")
+                hint("Tab", "")
                 Picker("", selection: Binding(get: { popup.direction }, set: { popup.show($0) })) {
                     Text("Outputs").tag(Direction.output)
                     Text("Mics").tag(Direction.input)
@@ -90,7 +91,7 @@ struct PopupView: View {
         HStack(spacing: 4) {
             Text(keys).font(.caption.weight(.semibold)).padding(.horizontal, 5).padding(.vertical, 2)
                 .background(.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 4))
-            Text(text).font(.caption)
+            if !text.isEmpty { Text(text).font(.caption) }
         }
         .foregroundStyle(isOn ? Color.accentColor : Color.secondary)
     }
