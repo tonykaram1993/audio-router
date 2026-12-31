@@ -1,0 +1,81 @@
+# Audio Router
+
+A menu bar app for macOS that decides where sound goes: to one output or several at once, from the microphone you want, with a volume for each.
+
+> **Early and untested.** The code builds and its tests pass, but they run on simulated devices. The driver has not been loaded by macOS yet, and no sound has gone through the app on a real Mac. Don't rely on it.
+
+## What it does
+
+- **Outputs:** switch between them, or play on several wired ones at once. Bluetooth and AirPlay always play alone, because they lag behind.
+- **Volume and mute** for every output and microphone, also for displays that have no volume control of their own.
+- **Delay** per output, to line up combined ones.
+- **Hear your microphone** in your headphones or on any other output. It stops by itself when it starts to howl. Over Bluetooth you hear yourself late.
+- **Share the Mac's sound** in a call, together with your voice.
+- **Router Output and Router Mic:** two virtual devices that any app can pick. You can then change the real devices behind them in the middle of a call. Apps can still pick a real device and skip Audio Router.
+- **Keyboard popup** in the middle of the screen.
+
+The app switches devices, changes volumes and plays your microphone without the driver. Combined outputs, sharing sound, the two virtual devices, and the volume of devices without a control need it.
+
+### Keys in the popup
+
+| Key | |
+|---|---|
+| ⌃⌥Space | Open the popup (you can change this) |
+| Type | Search |
+| ↑ ↓ | Move |
+| Tab | Outputs or microphones |
+| Return | Use only this device |
+| ⌘Return | Play on this output too, or stop |
+| ← → | Volume |
+| ⌘M | Mute |
+| ⌘L | Hear your microphone |
+| ⌘S | Share the Mac's sound |
+| Esc | Close |
+
+⌃⌥Space is also what macOS uses to switch between keyboard layouts, if you have more than one.
+
+### Sharing sound in a call
+
+Pick **Router Mic** as the microphone in the call app, and a **real device** as its speaker. With Router Output as the speaker, the others would hear themselves.
+
+## Build
+
+You need macOS 15 or later and Apple's Command Line Tools (`xcode-select --install`). Xcode isn't needed.
+
+```sh
+scripts/test.sh             # runs all tests, installs nothing
+scripts/build-app.sh        # builds "build/Audio Router.app"
+scripts/install-driver.sh   # asks first, needs your password and a restart
+scripts/uninstall-driver.sh
+```
+
+To look around without touching your Mac's audio, start the app with made up devices:
+
+```sh
+swift run AudioRouter --demo
+```
+
+There is no ready made download.
+
+## How it works
+
+```
+apps ──> Router Output ──> hidden tap ──> app ──> your outputs
+your microphone ──> app ──> hidden feed ──> Router Mic ──> apps
+```
+
+- **`driver/`** is an Audio Server plug-in in C with the virtual devices. It only carries sound.
+- **`Sources/RouterRT`** moves sound between devices, in C. Every device has its own clock, so each route measures the drift and corrects it.
+- **`Sources/RouterCore`** makes all decisions, without system calls.
+- **`Sources/RouterAudio`** talks to Core Audio.
+- **`Sources/AudioRouter`** is the interface.
+
+Apps play straight to the real device whenever that is enough. The Router is in between only for things that need it.
+
+**Permission:** the app asks for the microphone the first time you use something that needs it. Passing on the sound of other apps counts as using a microphone too. Nothing is recorded, and the app makes no network connections.
+
+**Quitting** puts macOS back on a real output and microphone. If the app crashes while macOS uses Router Output, there is no sound until you start it again or pick another output.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The driver is based on Orra Microphone, see [THIRD_PARTY.md](THIRD_PARTY.md).

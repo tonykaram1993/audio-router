@@ -1,0 +1,26 @@
+# Built files
+.build/
+build/
+*.driver/
+*.app/
+*.dSYM/
+
+# Never publish: settings, logs, signing material, local notes
+*.log
+*.plist.local
+*.p12
+*.cer
+*.pem
+*.key
+*.keychain*
+.env*
+.privacy-terms
+local/
+screenshots/
+
+# Editors and macOS
+.DS_Store
+.swiftpm/
+.vscode/
+.idea/
+xcuserdata/

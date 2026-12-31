@@ -1,0 +1,3 @@
+#!/bin/bash
+# Stops a push that would publish personal details.
+exec "$(git rev-parse --show-toplevel)/scripts/privacy-check.sh"
