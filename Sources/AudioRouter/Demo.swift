@@ -68,6 +68,8 @@ enum Snapshots {
             busy.setMonitorOutput(busy.device("interface"))
             busy.toggleHearMic()
             busy.toggleShareSound()
+            save(MenuView(model: busy, openSettings: {}), "menu-notice-\(suffix)", appearance, folder)
+            busy.dismissNotice()
             save(MenuView(model: busy, openSettings: {}), "menu-busy-\(suffix)", appearance, folder)
 
             let popup = PopupModel(model: model())
@@ -91,9 +93,11 @@ enum Snapshots {
     }
 
     private static func save(_ view: some View, _ name: String, _ appearance: NSAppearance.Name, _ folder: URL) {
-        let hosting = NSHostingView(rootView: view.background(Color(nsColor: .windowBackgroundColor)))
+        let hosting = NSHostingView(rootView: view.background(Color(nsColor: .windowBackgroundColor)).clipShape(RoundedRectangle(cornerRadius: 14)))
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: hosting.fittingSize), styleMask: .borderless, backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: appearance)
+        window.isOpaque = false
+        window.backgroundColor = .clear
         window.contentView = hosting
         // Lets SwiftUI finish its layout.
         RunLoop.main.run(until: Date().addingTimeInterval(0.2))
@@ -101,6 +105,8 @@ enum Snapshots {
         hosting.layoutSubtreeIfNeeded()
         guard let image = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else { return }
         hosting.cacheDisplay(in: hosting.bounds, to: image)
-        try? image.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent("\(name).png"))
+        // The image would otherwise hold the color profile of the display, with its name.
+        guard let neutral = image.converting(to: .sRGB, renderingIntent: .default) else { return }
+        try? neutral.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent("\(name).png"))
     }
 }

@@ -4,6 +4,22 @@ A menu bar app for macOS that decides where sound goes: to one output or several
 
 > **Early and untested.** The code builds and its tests pass, but they run on simulated devices. The driver has not been loaded by macOS yet, and no sound has gone through the app on a real Mac. Don't rely on it.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/popup-dark.png">
+  <img src="docs/images/popup-light.png" width="620" alt="The keyboard popup: a search field and a list of outputs with their volumes">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/menu-dark.png">
+  <img src="docs/images/menu-light.png" width="300" alt="The menu: every output and microphone with a volume slider">
+</picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/menu-busy-dark.png">
+  <img src="docs/images/menu-busy-light.png" width="300" alt="The menu with two outputs combined, the microphone playing in headphones and the Mac's sound shared">
+</picture>
+
+*The popup, the menu, and the menu with two outputs combined. The devices are made up.*
+
 ## What it does
 
 - **Outputs:** switch between them, or play on several wired ones at once. Bluetooth and AirPlay always play alone, because they lag behind.

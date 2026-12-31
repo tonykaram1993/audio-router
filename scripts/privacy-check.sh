@@ -45,6 +45,17 @@ while IFS= read -r file; do
         | grep -v '^scripts/privacy-check.sh:' && report "local path in $file"
     grep -anHE 'gh[pousr]_[A-Za-z0-9]{20,}|github_pat_|BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16}' -- "$file" \
         | grep -v '^scripts/privacy-check.sh:' && report "secret in $file"
+    # An image can hold the color profile of the display it was made on, with its name and
+    # sometimes its serial number. The profile is compressed, so a text search misses it.
+    case "$file" in
+        *.png|*.jpg|*.jpeg|*.heic|*.tiff)
+            profile=$(sips -g profile "./$file" | sed -nE 's/^ *profile: //p')
+            # No answer counts as a failure too.
+            case "$profile" in
+                "<nil>"|"sRGB IEC61966-2.1") ;;
+                *) report "color profile of a display in $file" ;;
+            esac ;;
+    esac
 done < "$work/files"
 
 # Every version of every file, and every commit message.
