@@ -726,55 +726,291 @@ private let tap = RouterDevices.outputTap, feed = RouterDevices.micFeed
 }
 
 @MainActor @Suite struct Popup {
-    @Test func findsAndUsesADevice() {
-        let desk = Desk()
-        let popup = PopupModel(model: desk.model)
-        var closed = 0
-        popup.onClose = { closed += 1 }
+    private final class Closed { var count = 0 }
+
+    private func popup(_ desk: Desk) -> (PopupModel, Closed) {
+        let popup = PopupModel(model: desk.model), closed = Closed()
+        popup.onClose = { closed.count += 1 }
         popup.open()
-        #expect(popup.selected?.id == "speakers")
-        popup.query = "DISP big"
-        #expect(popup.rows.map(\.id) == ["monitor"])
-        popup.handle(.use)
-        #expect(desk.outputs == ["monitor"] && closed == 1)
-        popup.query = "nothing like it"
-        for key in [PopupKey.up, .down, .left, .right, .use, .combine, .mute] { popup.handle(key) }
-        #expect(popup.selected == nil && closed == 1)
+        return (popup, closed)
     }
 
-    @Test func movesAroundWithTheKeyboard() {
+    @Test func movesAndSwitchesAndStaysOpen() {
         let desk = Desk()
-        let popup = PopupModel(model: desk.model)
-        popup.open()
+        let (popup, closed) = popup(desk)
+        #expect(popup.selected?.id == "speakers")
         popup.handle(.up)
         #expect(popup.selected?.id == "tv")
         popup.handle(.down)
         popup.handle(.down)
         #expect(popup.selected?.id == "monitor")
-        popup.handle(.combine)
-        #expect(desk.outputs == ["speakers", "monitor"])
+        popup.handle(.use)
+        #expect(desk.outputs == ["monitor"] && closed.count == 0)
+        // What is in use moves to the top, and stays selected.
+        #expect(popup.rows(.output).map(\.id) == ["monitor", "speakers", "jack", "buds", "tv"] && popup.selected?.id == "monitor")
         popup.handle(.left)
         #expect(desk.model.volume(.monitor, .output) == 0.95)
         popup.handle(.mute)
         #expect(desk.model.isMuted(.monitor, .output))
-        popup.handle(.tab)
-        #expect(popup.direction == .input && popup.selected?.id == "mic")
+        // There is nothing left to do with the only one in use.
+        popup.handle(.use)
+        #expect(desk.outputs == ["monitor"] && closed.count == 1)
     }
 
-    @Test func returnAnswersAQuestion() {
+    @Test func combinesAndChangesColumns() {
+        let desk = Desk()
+        let (popup, closed) = popup(desk)
+        popup.handle(.down)
+        popup.handle(.combine)
+        #expect(desk.outputs == ["speakers", "monitor"] && popup.selected?.id == "monitor")
+        popup.handle(.combine)
+        #expect(desk.outputs == ["speakers"])
+        popup.handle(.tab)
+        #expect(popup.direction == .input && popup.selected?.id == "mic")
+        popup.handle(.down)
+        popup.handle(.use)
+        #expect(desk.inputs == ["phone"] && closed.count == 0)
+        popup.handle(.tab)
+        #expect(popup.direction == .output && popup.selected?.id == "speakers")
+    }
+
+    @Test func keepsTheSelectionWhenDevicesComeAndGo() {
+        let desk = Desk()
+        let (popup, _) = popup(desk)
+        popup.select(.jack, .output)
+        desk.mac { $0.devices.removeAll { $0.id == "monitor" } }
+        #expect(popup.selected?.id == "jack")
+        desk.mac { $0.devices.removeAll { $0.id == "jack" } }
+        #expect(popup.selected?.id == "speakers")
+        desk.mac { $0.devices = [] }
+        #expect(popup.selected == nil)
+        for key in [PopupKey.up, .down, .left, .right, .use, .combine, .mute, .tab] { popup.handle(key) }
+    }
+
+    @Test func leavesADeviceThatTheAppDoesNotShow() {
+        // The speakers stand in for it, so they look as if they were in use.
+        for act in [{ $0.handle(.use) }, { $0.use(.speakers, .output) }, { $0.query = "desk"; $0.handle(.use) }] as [(PopupModel) -> Void] {
+            let desk = Desk(output: "someone else's")
+            act(popup(desk).0)
+            #expect(desk.system.mac.defaultOutput == "speakers")
+        }
+        let desk = Desk()
+        popup(desk).0.handle(.use)
+        #expect(desk.system.macCommands.isEmpty)
+    }
+
+    @Test func aQuestionFromAKeyKeepsItOpenAfterAMessage() {
+        let desk = Desk()
+        let (popup, closed) = popup(desk)
+        popup.query = "share"
+        popup.handle(.use)
+        popup.handle(.hearMic)
+        #expect(desk.model.notice?.action == .hearMicThroughSpeakers)
+        popup.handle(.use)
+        #expect(desk.model.hearsMic && closed.count == 0)
+    }
+
+    @Test func escClosesOneThingAtATime() {
+        let desk = Desk()
+        let (popup, closed) = popup(desk)
+        popup.query = "hear"
+        popup.handle(.use)
+        #expect(desk.model.notice?.action == .hearMicThroughSpeakers && closed.count == 0)
+        popup.handle(.close)
+        #expect(desk.model.notice == nil && popup.query == "hear" && closed.count == 0)
+        popup.handle(.close)
+        #expect(popup.query.isEmpty && closed.count == 0)
+        popup.handle(.close)
+        #expect(closed.count == 1 && !desk.model.hearsMic)
+    }
+
+    @Test func aQuestionFromAColumnKeepsItOpen() {
+        let desk = Desk()
+        let (popup, closed) = popup(desk)
+        popup.use(.budsMic, .input)
+        #expect(desk.inputs == ["mic"] && desk.model.notice?.action != nil)
+        popup.handle(.use)
+        #expect(desk.inputs == ["budsMic"] && closed.count == 0)
+    }
+
+    @Test func otherKeysDropTheQuestion() {
+        let desk = Desk()
+        let (popup, _) = popup(desk)
+        popup.handle(.hearMic)
+        #expect(desk.model.notice?.action != nil)
+        popup.handle(.down)
+        #expect(desk.model.notice == nil)
+        popup.handle(.use)
+        #expect(desk.outputs == ["monitor"] && !desk.model.hearsMic)
+
+        popup.use(.budsMic, .input)
+        popup.query = "jack"
+        #expect(desk.model.notice == nil)
+    }
+}
+
+@MainActor @Suite struct PopupText {
+    private func titles(_ text: String, _ desk: Desk = Desk()) -> [String] {
+        let popup = PopupModel(model: desk.model)
+        popup.query = text
+        return popup.actions.map(\.title)
+    }
+
+    /// Types and presses Return. Says whether the popup closed.
+    private func run(_ text: String, _ desk: Desk) -> Bool {
+        let popup = PopupModel(model: desk.model)
+        var isClosed = false
+        popup.onClose = { isClosed = true }
+        popup.open()
+        popup.query = text
+        popup.handle(.use)
+        return isClosed
+    }
+
+    @Test func findsWhatTheTextMeans() {
+        #expect(titles("earbuds 40") == ["Play on Earbuds at 40%", "Use Earbuds as the microphone at 40%"])
+        #expect(titles("living") == ["Play on Living Room"])
+        #expect(titles("+ big") == ["Also play on Big Display"] && titles("+big") == titles("+ big"))
+        #expect(titles("30") == ["Set Desk Speakers to 30%", "Set Studio Mic to 30%"])
+        #expect(titles("mic 30").first == "Set Studio Mic to 30%")
+        #expect(titles("desk") == ["Already playing on Desk Speakers"])
+        #expect(titles("mute") == ["Mute Studio Mic", "Mute Desk Speakers"])
+        #expect(!titles("play").contains { $0.contains("icrophone") } && titles("play").last == "Already playing on Desk Speakers")
+        #expect(titles("share") == ["Share the Mac's sound in a call"])
+        #expect(titles("nothing like it").isEmpty && titles("  ").isEmpty)
+        #expect(titles("volume 200").isEmpty)
+    }
+
+    @Test func findsNamesWithoutTheirStartOrAccents() {
+        let pods = Device(id: "pods", name: "AirPods", kind: .bluetooth, output: .init())
+        let cafe = Device(id: "cafe", name: "Café", kind: .usb, output: .init())
+        let desk = Desk(devices: [.speakers, pods, cafe, .mic])
+        #expect(titles("pods", desk) == ["Play on AirPods"])
+        #expect(titles("CAFE", desk).first == "Play on Café")
+    }
+
+    @Test func aNumberCanBeAVolumeOrPartOfAName() {
+        let wide = Device(id: "wide", name: "27-inch Display", kind: .display, output: Device.none)
+        let desk = Desk(devices: [.speakers, wide, .mic])
+        let found = titles("27", desk)
+        #expect(found.first == "Play on 27-inch Display" && found.contains("Set Desk Speakers to 27%"))
+        #expect(titles("27-inch", desk).first == "Play on 27-inch Display")
+        #expect(titles("27 40", desk).first == "Play on 27-inch Display at 40%")
+        #expect(titles("27%", desk).first == "Set Desk Speakers to 27%")
+        // Only the whole number is the name.
+        #expect(titles("2", desk).first == "Set Desk Speakers to 2%")
+        desk.model.use(wide, .output)
+        #expect(titles("27", desk).first == "Set 27-inch Display to 27%")
+    }
+
+    @Test func aNameAloneNeverMutes() {
+        for text in ["desk", "studio", "s", "m", "earbuds", "mic"] {
+            #expect(!titles(text).contains { $0.hasPrefix("Mute") || $0.hasPrefix("Unmute") }, "\(text)")
+        }
+    }
+
+    @Test func muteNeverUnmutes() {
+        let desk = Desk()
+        var isMuted: Bool { desk.model.isMuted(desk.model.device("mic")!, .input) }
+        #expect(run("mute mic", desk) && isMuted)
+        #expect(run("mute mic", desk) && isMuted)
+        #expect(titles("mute mic", desk).prefix(2) == ["Studio Mic is already muted", "Unmute Studio Mic"])
+        #expect(run("unmute mic", desk) && !isMuted)
+    }
+
+    @Test func switchesSetsTheVolumeAndCloses() {
+        let desk = Desk()
+        #expect(run("earbuds 30", desk) && desk.outputs == ["buds"])
+        #expect(desk.model.volume(desk.model.device("buds")!, .output) == 0.3)
+        // The volume comes first, so that it never starts too loud.
+        #expect(desk.system.macCommands == [.setVolume(.output, "buds", 0.3), .setDefault(.output, "buds")])
+        #expect(run("50", desk) && desk.model.volume(desk.model.device("buds")!, .output) == 0.5)
+    }
+
+    @Test func combinesAndStops() {
+        let desk = Desk()
+        #expect(run("+ big 20", desk) && desk.outputs == ["speakers", "monitor"])
+        #expect(desk.model.volume(.monitor, .output) == 0.2)
+        #expect(titles("big", desk) == ["Play only on Big Display", "Stop playing on Big Display"])
+        #expect(run("stop big", desk) && desk.outputs == ["speakers"])
+        // It says why that doesn't work, and changes nothing.
+        #expect(!run("+ living 10", desk) && desk.model.notice != nil && desk.outputs == ["speakers"])
+        #expect(desk.model.volume(desk.model.device("tv")!, .output) == 1)
+    }
+
+    @Test func aBluetoothMicrophoneWaitsForAYes() {
         let desk = Desk()
         let popup = PopupModel(model: desk.model)
-        var closed = false
-        popup.onClose = { closed = true }
+        var isClosed = false
+        popup.onClose = { isClosed = true }
         popup.open()
-        popup.handle(.hearMic)
-        popup.handle(.close)
-        #expect(!closed && !desk.model.hearsMic && desk.model.notice == nil)
-        popup.handle(.hearMic)
+        popup.query = "mic earbuds 40"
         popup.handle(.use)
-        #expect(!closed && desk.model.hearsMic)
-        popup.handle(.close)
-        #expect(closed)
+        #expect(!isClosed && desk.inputs == ["mic"] && desk.system.macCommands.isEmpty)
+        popup.handle(.use)
+        #expect(isClosed && desk.inputs == ["budsMic"])
+        #expect(desk.model.volume(desk.model.device("budsMic")!, .input) == 0.4)
+    }
+
+    @Test func aMessageStaysToBeRead() {
+        let desk = Desk()
+        let popup = PopupModel(model: desk.model)
+        var isClosed = false
+        popup.onClose = { isClosed = true }
+        popup.open()
+        popup.query = "share"
+        popup.handle(.use)
+        #expect(!isClosed && desk.model.sharesSound && desk.model.notice != nil && popup.query.isEmpty)
+    }
+
+    @Test func leavesTheArrowsToTheText() {
+        let desk = Desk()
+        let popup = PopupModel(model: desk.model)
+        popup.query = "earbuds"
+        #expect(!popup.handle(.left) && !popup.handle(.right))
+        #expect(popup.marked?.title == "Play on Earbuds")
+        popup.handle(.down)
+        #expect(popup.marked?.title == "Use Earbuds as the microphone")
+        popup.handle(.down)
+        #expect(popup.marked?.title == "Play on Earbuds")
+        popup.handle(.combine)
+        #expect(desk.model.notice != nil)
+        #expect(desk.system.macCommands.isEmpty)
+        popup.query = ""
+        // Without a text they change the volume of the device that the last key was about.
+        #expect(popup.handle(.left) && desk.system.macCommands == [.setVolume(.output, "buds", 0.35)])
+    }
+
+    @Test func tellsTheSidesOfAHeadsetApart() {
+        let both = Device(id: "both", name: "Headset", kind: .usb, isHeadphones: true, output: .init(), input: .init())
+        let desk = Desk(devices: [.speakers, both], output: "both", input: "both")
+        #expect(titles("30", desk) == ["Set Headset to 30%", "Set Headset (microphone) to 30%"])
+        #expect(titles("mute", desk) == ["Mute Headset (microphone)", "Mute Headset"])
+        #expect(titles("30", Desk(devices: [.speakers, both], input: "both")) == ["Set Desk Speakers to 30%", "Set Headset (microphone) to 30%"])
+    }
+
+    @Test func commandReturnAddsWithTheTypedVolume() {
+        let desk = Desk()
+        let popup = PopupModel(model: desk.model)
+        popup.query = "big 20"
+        #expect(popup.marked?.title == "Play on Big Display at 20%")
+        popup.handle(.combine)
+        #expect(desk.outputs == ["speakers", "monitor"] && desk.model.volume(.monitor, .output) == 0.2)
+    }
+
+    @Test func offersNoVolumeThatWouldNotWork() {
+        let denied = Desk(access: .denied)
+        #expect(titles("big 30", denied) == ["Play on Big Display", "Also play on Big Display"])
+        // Combining fails, so it must not change the volume either.
+        for desk in [denied, Desk(driver: false)] {
+            #expect(!run("+ interface 20", desk) && desk.system.macCommands.isEmpty)
+        }
+    }
+
+    @Test func offersNoVolumeWithoutAControl() {
+        let desk = Desk(driver: false)
+        #expect(titles("big 40", desk) == ["Play on Big Display", "Also play on Big Display"])
+        #expect(titles("living 40", desk) == ["Play on Living Room at 40%"])
     }
 }
 

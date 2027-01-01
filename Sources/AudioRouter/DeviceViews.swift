@@ -25,6 +25,21 @@ extension Device {
     }
 }
 
+/// The round icon of a device, blue while it is in use.
+struct DeviceIcon: View {
+    let symbol: String
+    let isActive: Bool
+    var size: CGFloat = 26
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: size / 2))
+            .foregroundStyle(isActive ? Color.white : Color.secondary)
+            .frame(width: size, height: size)
+            .background(isActive ? Color.accentColor : Color.secondary.opacity(0.18), in: Circle())
+    }
+}
+
 /// A mute button, a slider and the level.
 struct LevelView: View {
     let volume: Float
@@ -88,7 +103,8 @@ struct MicrophoneMeter: View {
 
 struct NoticeView: View {
     let notice: Notice
-    @ObservedObject var model: RouterModel
+    let confirm: () -> Void
+    let dismiss: () -> Void
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -96,9 +112,9 @@ struct NoticeView: View {
             Text(notice.text).font(.callout).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
             if let title = notice.actionTitle {
-                Button(title) { model.confirmNotice() }.controlSize(.small)
+                Button(title, action: confirm).controlSize(.small)
             }
-            Button { model.dismissNotice() } label: { Image(systemName: "xmark") }
+            Button(action: dismiss) { Image(systemName: "xmark") }
                 .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Dismiss")
         }
         .padding(10)

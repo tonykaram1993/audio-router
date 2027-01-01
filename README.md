@@ -6,7 +6,7 @@ A menu bar app for macOS that decides where sound goes: to one output or several
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/popup-dark.png">
-  <img src="docs/images/popup-light.png" width="620" alt="The keyboard popup: a search field and a list of outputs with their volumes">
+  <img src="docs/images/popup-light.png" width="620" alt="The keyboard popup: a text field on top, and under it the outputs and the microphones side by side">
 </picture>
 
 <picture>
@@ -31,7 +31,7 @@ A menu bar app for macOS that decides where sound goes: to one output or several
 - **Hear your microphone** in your headphones or on any other output. It stops by itself when it starts to howl. Over Bluetooth you hear yourself late.
 - **Share the Mac's sound** in a call, together with your voice.
 - **Router Output and Router Mic:** two virtual devices that any app can pick. You can then change the real devices behind them in the middle of a call. Apps can still pick a real device and skip Audio Router.
-- **Keyboard popup** in the middle of the screen.
+- **Keyboard popup** in the middle of the screen, with outputs and microphones side by side. Or type what you want, like "earbuds 40".
 
 The app switches devices, changes volumes and plays your microphone without the driver. Combined outputs, sharing sound, the two virtual devices, and the volume of devices without a control need it.
 
@@ -40,7 +40,7 @@ The app switches devices, changes volumes and plays your microphone without the 
 | Key | |
 |---|---|
 | ⌃⌥Space | Open the popup (you can change this) |
-| Type | Search |
+| Type | Say what to do, see below |
 | ↑ ↓ | Move |
 | Tab | Outputs or microphones |
 | Return | Use only this device |
@@ -49,7 +49,20 @@ The app switches devices, changes volumes and plays your microphone without the 
 | ⌘M | Mute |
 | ⌘L | Hear your microphone |
 | ⌘S | Share the Mac's sound |
-| Esc | Close |
+| Esc | Dismiss a message, clear the text, then close |
+
+While you type, the popup lists what the text can mean. Return does the marked action and closes the popup.
+
+| Text | |
+|---|---|
+| `earbuds` | Play only there |
+| `earbuds 40` | Play there, at 40% |
+| `40`, `mic 40` | Set the volume of what you use now |
+| `+ display` | Play there too |
+| `stop display` | No longer play there |
+| `webcam` | Use that microphone |
+| `mute mic`, `unmute mic` | Mute or unmute |
+| `hear`, `share` | Hear your microphone, share the Mac's sound |
 
 ⌃⌥Space is also what macOS uses to switch between keyboard layouts, if you have more than one.
 

@@ -9,7 +9,7 @@ struct MenuView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let notice = model.notice { NoticeView(notice: notice, model: model) }
+            if let notice = model.notice { NoticeView(notice: notice, confirm: model.confirmNotice, dismiss: model.dismissNotice) }
             section("Output", .output)
             if let volume = model.mainVolume {
                 titled("Everything") {
@@ -92,10 +92,7 @@ private struct DeviceRow: View {
             HStack(spacing: 8) {
                 Button { model.use(device, direction) } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: device.symbol(direction))
-                            .foregroundStyle(isActive ? Color.white : Color.secondary)
-                            .frame(width: 26, height: 26)
-                            .background(isActive ? Color.accentColor : Color.secondary.opacity(0.18), in: Circle())
+                        DeviceIcon(symbol: device.symbol(direction), isActive: isActive)
                         VStack(alignment: .leading, spacing: 0) {
                             Text(device.name).lineLimit(1)
                             Text(device.detail(direction)).font(.caption).foregroundStyle(.secondary)

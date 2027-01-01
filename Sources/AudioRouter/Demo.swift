@@ -87,11 +87,14 @@ enum Snapshots {
             popup.model.show(.popup, true)
             popup.handle(.down)
             save(PopupView(popup: popup), "popup-\(suffix)", appearance, folder)
+            popup.handle(.combine)
             popup.handle(.hearMic)
             save(PopupView(popup: popup), "popup-question-\(suffix)", appearance, folder)
             popup.handle(.close)
-            popup.show(.input)
-            save(PopupView(popup: popup), "popup-mics-\(suffix)", appearance, folder)
+            for text in ["earbuds 40", "mute", "xyz"] {
+                popup.query = text
+                save(PopupView(popup: popup), "popup-typed-\(text.prefix { $0 != " " })-\(suffix)", appearance, folder)
+            }
 
             for (name, peak) in [("quiet", nil), ("talking", 0.2), ("loud", 0.6), ("maxed", 1)] as [(String, Float?)] {
                 saveIcon("icon-\(name)-\(suffix)", peak, appearance, folder)
