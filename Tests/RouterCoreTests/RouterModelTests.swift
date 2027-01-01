@@ -408,6 +408,34 @@ private let tap = RouterDevices.outputTap, feed = RouterDevices.micFeed
         desk.model.setGain(0.5, .phone)
         #expect(desk.system.macCommands == [.setGain("mic", 1)])
     }
+
+    @Test func aMicrophoneIsMutedWithItsOwnButton() {
+        var mic = Device.mic
+        mic.input?.ownMute = false
+        let desk = Desk(devices: [.speakers, mic])
+        var now: Device { desk.model.device("mic")! }
+        #expect(desk.model.canMute(now, .input) && !desk.model.isMuted(now, .input))
+        desk.model.setMuted(true, now, .input)
+        // macOS stays out of it, so that the button alone can unmute.
+        #expect(desk.system.macCommands == [.setOwnMute("mic", true)] && desk.model.isMuted(now, .input))
+        desk.mac { $0.devices[1].input?.ownMute = false }       // Someone pressed the button.
+        #expect(!desk.model.isMuted(now, .input))
+        desk.mac { $0.devices[1].input?.ownMute = true }
+        #expect(desk.model.isMuted(now, .input))
+        desk.model.setVolume(0.4, now, .input)
+        #expect(desk.system.mac.devices[1].input == Device.Side(volume: 0.4, ownMute: false) && !desk.model.isMuted(now, .input))
+    }
+
+    @Test func unmutingEndsTheMuteInMacOSToo() {
+        var mic = Device.mic
+        mic.input?.ownMute = false
+        mic.input?.muted = true
+        let desk = Desk(devices: [.speakers, mic])
+        #expect(desk.model.isMuted(desk.model.device("mic")!, .input))
+        desk.model.setMuted(false, desk.model.device("mic")!, .input)
+        #expect(desk.system.macCommands == [.setOwnMute("mic", false), .setMuted(.input, "mic", false)])
+        #expect(!desk.model.isMuted(desk.model.device("mic")!, .input))
+    }
 }
 
 @MainActor @Suite struct HearingTheMicrophone {

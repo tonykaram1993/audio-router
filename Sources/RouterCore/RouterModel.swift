@@ -110,6 +110,7 @@ public final class RouterModel: ObservableObject {
 
     public func canMute(_ device: Device, _ direction: Direction) -> Bool {
         guard let side = device[direction] else { return false }
+        if side.ownMute != nil { return true }
         return side.hasVolume ? side.hasMute : snapshot.driverInstalled
     }
 
@@ -122,6 +123,7 @@ public final class RouterModel: ObservableObject {
 
     public func isMuted(_ device: Device, _ direction: Direction) -> Bool {
         guard let side = device[direction] else { return false }
+        if side.ownMute == true { return true }
         return side.hasVolume ? side.muted : snapshot.routerUsable && choices.muted.contains(Choices.key(direction, device.id))
     }
 
@@ -196,6 +198,13 @@ public final class RouterModel: ObservableObject {
         guard canMute(device, direction) else {
             notice = Notice("\(device.name) has no mute of its own.")
             return
+        }
+        if device[direction]?.ownMute != nil {
+            send(.setOwnMute(device.id, muted))
+            change(device.id, direction) { $0.ownMute = muted }
+            // The mute in macOS stays off, because with both on, pressing the button would not
+            // unmute. When something else turned it on, unmuting here turns it off too.
+            guard !muted, let now = self.device(device.id), isMuted(now, direction) else { return }
         }
         if device[direction]?.hasVolume == true {
             send(.setMuted(direction, device.id, muted))

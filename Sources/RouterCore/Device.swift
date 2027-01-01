@@ -18,13 +18,17 @@ public struct Device: Identifiable, Equatable, Sendable {
         public var muted: Bool
         /// The gain that the knob on a microphone sets, on top of the volume.
         public var gain: Float?
+        /// Whether the mute button on a microphone is on. macOS does not know about it, and
+        /// keeps `muted` apart from it. Nil when there is no such button.
+        public var ownMute: Bool?
 
-        public init(hasVolume: Bool = true, hasMute: Bool = true, volume: Float = 1, muted: Bool = false, gain: Float? = nil) {
+        public init(hasVolume: Bool = true, hasMute: Bool = true, volume: Float = 1, muted: Bool = false, gain: Float? = nil, ownMute: Bool? = nil) {
             self.hasVolume = hasVolume
             self.hasMute = hasMute
             self.volume = volume
             self.muted = muted
             self.gain = gain
+            self.ownMute = ownMute
         }
     }
 

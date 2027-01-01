@@ -26,7 +26,7 @@ A menu bar app for macOS that decides where sound goes: to one output or several
 - **Volume and mute** for every output and microphone, also for displays that have no volume control of their own, and for outputs that ignore theirs (turn those on in the settings).
 - **Delay** per output, to line up combined ones.
 - **Microphone level,** in the menu, and next to the menu bar icon while an app uses the microphone. The icon turns red when the microphone is at its limit, and a notification can tell you too.
-- **Microphone knob:** the gain on a Logitech Yeti X itself has its own slider.
+- **Microphone knob and button:** the gain on a Logitech Yeti X itself has its own slider, and muting it here works like pressing its button, light included.
 - **Your microphone stays:** when a headset connects, macOS likes to switch to its microphone. Audio Router switches back, unless you chose it yourself.
 - **Hear your microphone** in your headphones or on any other output. It stops by itself when it starts to howl. Over Bluetooth you hear yourself late.
 - **Share the Mac's sound** in a call, together with your voice.

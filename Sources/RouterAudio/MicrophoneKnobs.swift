@@ -2,8 +2,8 @@ import Foundation
 import IOKit
 import IOKit.hid
 
-/// The gain of a microphone that has a knob of its own. macOS does not know it: the volume it
-/// offers is a second level, after the knob.
+/// The gain and the mute of a microphone that has a knob and a button of its own. macOS does not
+/// know them: the volume and the mute it offers come on top.
 ///
 /// This is Logitech's HID++ protocol. The numbers for the Yeti X come from OpenLogi, where
 /// jvelie found them by watching a microphone:
@@ -12,6 +12,7 @@ struct MicrophoneKnob: Equatable {
     let serial: String?
     let location: String?
     var gain: Float
+    var muted: Bool?
 
     /// The UID of a USB audio device holds its serial number, or else where it is plugged in.
     func belongs(to uid: String) -> Bool {
@@ -28,13 +29,24 @@ final class MicrophoneKnobs: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "audio-router.knobs", qos: .userInitiated)
     private let onChange: ([MicrophoneKnob]) -> Void
+    /// Called with the UID of a microphone that should be muted now and is not.
+    private let onMuteFailed: (String) -> Void
     private var timer: DispatchSourceTimer?
     private let lock = NSLock()
-    private var wanted: [String: Float] = [:]
+    private var wanted: [String: Change] = [:]
 
-    init(onChange: @escaping ([MicrophoneKnob]) -> Void) { self.onChange = onChange }
+    struct Change {
+        var gain: Float?
+        var muted: Bool?
+    }
 
-    /// Keeps reading, because the microphone does not tell when someone turns its knob.
+    init(onChange: @escaping ([MicrophoneKnob]) -> Void, onMuteFailed: @escaping (String) -> Void) {
+        self.onChange = onChange
+        self.onMuteFailed = onMuteFailed
+    }
+
+    /// Keeps reading, because the microphone does not tell when someone turns its knob or
+    /// presses its button.
     func follow(_ follow: Bool) {
         queue.async { [self] in
             guard follow != (timer != nil) else { return }
@@ -51,8 +63,14 @@ final class MicrophoneKnobs: @unchecked Sendable {
 
     func readOnce() { queue.async { [self] in update() } }
 
-    func set(_ gain: Float, uid: String) {
-        lock.withLock { wanted[uid] = gain }
+    /// Calls back when everything asked for so far is done.
+    func whenDone(_ done: @escaping () -> Void) { queue.async(execute: done) }
+
+    func set(uid: String, gain: Float? = nil, muted: Bool? = nil) {
+        lock.withLock {
+            if let gain { wanted[uid, default: Change()].gain = gain }
+            if let muted { wanted[uid, default: Change()].muted = muted }
+        }
         queue.async { [self] in
             // A later step of the slider may have been sent already.
             if lock.withLock({ !wanted.isEmpty }) { update() }
@@ -65,26 +83,40 @@ final class MicrophoneKnobs: @unchecked Sendable {
             return self.wanted
         }
         let knobs = Self.exchange { knob in wanted.first { knob.belongs(to: $0.key) }?.value }
+        let newer = lock.withLock { self.wanted }
+        for (uid, change) in wanted where change.muted == true && newer[uid]?.muted == nil {
+            if knobs.first(where: { $0.belongs(to: uid) })?.muted != true { onMuteFailed(uid) }
+        }
         // What was read before the slider moved on would make it jump back.
-        if lock.withLock({ self.wanted.isEmpty }) { onChange(knobs) }
+        if newer.isEmpty { onChange(knobs) }
     }
 
-    /// Reads every knob, after setting the ones that `change` has a gain for.
-    static func exchange(_ change: (MicrophoneKnob) -> Float? = { _ in nil }) -> [MicrophoneKnob] {
+    /// Reads every knob, after setting the ones that `change` has something for.
+    static func exchange(_ change: (MicrophoneKnob) -> Change? = { _ in nil }) -> [MicrophoneKnob] {
         products.flatMap(services).compactMap { service in
             defer { IOObjectRelease(service) }
             guard let connection = Connection(service) else { return nil }
             defer { connection.close() }
             guard let settings = connection.feature(0x8370) else { return nil }
             var knob = MicrophoneKnob(serial: connection.serial, location: connection.location, gain: 0)
-            if let gain = change(knob), gain.isFinite {
+            let change = change(knob)
+            if let muted = change?.muted {
+                _ = connection.call(settings, function: 3, [0, 0, muted ? 1 : 0])
+            }
+            if let gain = change?.gain, gain.isFinite {
                 let percent = UInt8((min(max(gain, 0), 1) * 100).rounded())
                 _ = connection.call(settings, function: 3, [0, 2, percent])
             }
-            // The answer is 0, the field (1 is the gain), its type (2 is a level) and the value.
-            guard let answer = connection.call(settings, function: 2, [0, 1, 0]),
-                  answer.count >= 4, answer[1] == 1, answer[2] == 2, answer[3] <= 100 else { return nil }
-            knob.gain = Float(answer[3]) / 100
+            // The answer is 0, the field (0 is the mute, 1 is the gain), its type (0 is a switch,
+            // 2 is a level) and the value.
+            func read(field: UInt8, type: UInt8, upTo highest: UInt8) -> UInt8? {
+                guard let answer = connection.call(settings, function: 2, [0, field, 0]),
+                      answer.count >= 4, answer[1] == field, answer[2] == type, answer[3] <= highest else { return nil }
+                return answer[3]
+            }
+            guard let gain = read(field: 1, type: 2, upTo: 100) else { return nil }
+            knob.gain = Float(gain) / 100
+            knob.muted = read(field: 0, type: 0, upTo: 1).map { $0 == 1 }
             return knob
         }
     }

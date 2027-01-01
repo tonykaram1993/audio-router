@@ -20,7 +20,7 @@ final class DemoSystem: AudioSystem {
                 Device(id: "interface", name: "USB Headphone Amp", kind: .usb, isHeadphones: true, output: .init(volume: 0.7)),
                 Device(id: "earbuds", name: "Earbuds", kind: .bluetooth, output: .init(volume: 0.4)),
                 Device(id: "tv", name: "Living Room", kind: .airPlay, output: .init(volume: 0.3)),
-                Device(id: "mic", name: "Studio Microphone", kind: .usb, input: .init(volume: 0.65, gain: 0.4)),
+                Device(id: "mic", name: "Studio Microphone", kind: .usb, input: .init(volume: 0.65, gain: 0.4, ownMute: false)),
                 Device(id: "webcam", name: "Webcam", kind: .usb, input: .init(volume: 0.8, muted: true)),
                 Device(id: "phone", name: "Phone Microphone", kind: .phone, input: none),
             ],
@@ -40,6 +40,7 @@ final class DemoSystem: AudioSystem {
         case .setVolume(let direction, let id, let volume): change(id, direction) { $0.volume = volume }
         case .setMuted(let direction, let id, let muted): change(id, direction) { $0.muted = muted }
         case .setGain(let id, let gain): change(id, .input) { $0.gain = gain }
+        case .setOwnMute(let id, let muted): change(id, .input) { $0.ownMute = muted }
         case .setRoutes, .askForMicrophone: break
         }
         DispatchQueue.main.async { self.onChange?(self.mac) }

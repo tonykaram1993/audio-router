@@ -29,6 +29,7 @@ final class FakeSystem: AudioSystem {
         case .setVolume(let direction, let id, let value): change(id, direction) { $0.volume = value }
         case .setMuted(let direction, let id, let value): change(id, direction) { $0.muted = value }
         case .setGain(let id, let value): change(id, .input) { $0.gain = value }
+        case .setOwnMute(let id, let value): change(id, .input) { $0.ownMute = value }
         case .setRoutes(let new): routes = new
         case .askForMicrophone: mac.microphoneAccess = allowsMicrophone ? .granted : .denied
         }

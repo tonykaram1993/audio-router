@@ -72,6 +72,8 @@ public enum Command: Equatable, Sendable {
     case setMuted(Direction, String, Bool)
     /// Turns the knob of a microphone.
     case setGain(String, Float)
+    /// Mutes a microphone as its own button does. If it does not go along, macOS mutes it.
+    case setOwnMute(String, Bool)
     /// All routes that should run from now on.
     case setRoutes(Set<Route>)
     case askForMicrophone

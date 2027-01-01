@@ -37,14 +37,21 @@ public final class CoreAudioSystem: AudioSystem, @unchecked Sendable {
     private var finished = false
     private var knobs: [MicrophoneKnob] = []
     private var levelTimer: DispatchSourceTimer?
-    private lazy var knobReader = MicrophoneKnobs { [weak self] knobs in
+    private lazy var knobReader = MicrophoneKnobs(onChange: { [weak self] knobs in
         guard let self else { return }
         self.queue.async {
             guard knobs != self.knobs else { return }
             self.knobs = knobs
             self.planUpdate()
         }
-    }
+    }, onMuteFailed: { [weak self] uid in
+        guard let self else { return }
+        self.queue.async {
+            guard !self.finished else { return }
+            self.run(.setMuted(.input, uid, true))
+            self.planUpdate()
+        }
+    })
 
     /// Commands wait here, so that a slow device skips the steps of a slider in between.
     private let lock = NSLock()
@@ -113,12 +120,19 @@ public final class CoreAudioSystem: AudioSystem, @unchecked Sendable {
         let done = DispatchSemaphore(value: 0)
         queue.async { [self] in
             runWaiting()
-            finished = true
             levelTimer?.cancel()
             knobReader.follow(false)
             engine.measure(nil)
             engine.apply([])
-            done.signal()
+            // A mute may still be on its way to the microphone. If that fails, macOS has to mute it.
+            // No sound starts again meanwhile: the engine has nothing left to play, and new
+            // commands come only from the main thread, which waits below.
+            knobReader.whenDone { [self] in
+                queue.async { [self] in
+                    finished = true
+                    done.signal()
+                }
+            }
         }
         // A device that does not answer must not keep the app from quitting.
         _ = done.wait(timeout: .now() + 4)
@@ -171,7 +185,10 @@ public final class CoreAudioSystem: AudioSystem, @unchecked Sendable {
         case .setGain(let id, let gain):
             guard let index = knobs.firstIndex(where: { $0.belongs(to: id) }) else { return }
             knobs[index].gain = gain
-            knobReader.set(gain, uid: id)
+            knobReader.set(uid: id, gain: gain)
+        case .setOwnMute(let id, let muted):
+            if let index = knobs.firstIndex(where: { $0.belongs(to: id) }) { knobs[index].muted = muted }
+            knobReader.set(uid: id, muted: muted)
         case .setRoutes(let routes): engine.apply(routes)
         case .askForMicrophone:
             AVCaptureDevice.requestAccess(for: .audio) { [weak self] _ in
@@ -349,7 +366,7 @@ public final class CoreAudioSystem: AudioSystem, @unchecked Sendable {
             kind: kind,
             isHeadphones: plays && isHeadphones(id),
             output: plays ? side(id, HAL.output) : nil,
-            input: records ? side(id, HAL.input, gain: knobs.first { $0.belongs(to: uid) }?.gain) : nil)
+            input: records ? side(id, HAL.input, knob: knobs.first { $0.belongs(to: uid) }) : nil)
     }
 
     /// Nil for devices that are made of software.
@@ -379,7 +396,7 @@ public final class CoreAudioSystem: AudioSystem, @unchecked Sendable {
         }
     }
 
-    private func side(_ id: AudioObjectID, _ scope: AudioObjectPropertyScope, gain: Float? = nil) -> Device.Side {
+    private func side(_ id: AudioObjectID, _ scope: AudioObjectPropertyScope, knob: MicrophoneKnob? = nil) -> Device.Side {
         let volume = HAL.address(kAudioHardwareServiceDeviceProperty_VirtualMainVolume, scope)
         let mute = HAL.address(kAudioDevicePropertyMute, scope)
         let hasVolume = HAL.isSettable(id, volume), hasMute = HAL.isSettable(id, mute)
@@ -390,6 +407,7 @@ public final class CoreAudioSystem: AudioSystem, @unchecked Sendable {
             hasMute: hasMute,
             volume: level.isFinite ? min(max(level, 0), 1) : 0,
             muted: hasMute && HAL.value(id, mute, UInt32(0)) == 1,
-            gain: gain)
+            gain: knob?.gain,
+            ownMute: knob?.muted)
     }
 }

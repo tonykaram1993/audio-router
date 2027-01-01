@@ -25,12 +25,13 @@ The README says what the app does and how it is built up. This file holds what y
 - Only the user changes the microphone. When macOS changes it along with an output, the app changes it back.
 - The microphone is measured only while an app uses it or the menu or popup is open, so that macOS doesn't show it as on all the time. Bluetooth and phone microphones are not opened just to measure them.
 - Hearing the microphone through speakers, and using a Bluetooth microphone, need a yes from the user. Sharing sound is off at every launch.
-- All decisions are in `Sources/RouterCore`, which makes no Core Audio calls, so that tests can cover them with `FakeSystem`.
+- All decisions are in `Sources/RouterCore`, which makes no Core Audio calls, so that tests can cover them with `FakeSystem`. The one exception is the mute that the Yeti X refuses, see below.
 
 ## Things that surprised us
 
 - The Yeti X accepts an output volume and ignores it. Nothing tells such a device apart, so there is a setting for it.
 - The Yeti X has two microphone levels: its knob (Logitech HID++, `MicrophoneKnobs.swift`) and the USB volume that macOS shows. It does not report when the knob turns, so the app asks every 0.4 s while the menu or popup is open.
+- It also has two mutes: its button, with the red light, and the USB mute that macOS shows. Neither follows the other. The app sets only the button's, because with both on, pressing the button would not unmute. If the microphone refuses, `CoreAudioSystem` uses the USB mute. That is not decided in `RouterCore`, because it also has to work while the app quits. It was tested only with a made up refusal.
 - macOS changes the default device a moment after it is told to. `setDefault` waits for that.
 - Some USB microphones report a volume of infinity, which means silence.
 - Screenshots carry the color profile of the display, with its name. The app converts them to sRGB.
