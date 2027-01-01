@@ -26,14 +26,6 @@ public struct PopupAction: Identifiable, Equatable, Sendable {
     public var title: String { start + (device?.name ?? "") + end }
     public var id: String { "\(direction) \(device?.id ?? "") \(title)" }
 
-    /// Whether it adds an output to the ones in use, or takes one away.
-    var changesCombination: Bool {
-        switch kind {
-        case .combine, .stop: true
-        default: false
-        }
-    }
-
     init(_ kind: Kind, _ device: Device? = nil, _ direction: Direction, _ start: String, _ end: String = "", detail: String = "") {
         (self.kind, self.device, self.direction) = (kind, device, direction)
         (self.start, self.end, self.detail) = (start, end, detail)
@@ -41,6 +33,24 @@ public struct PopupAction: Identifiable, Equatable, Sendable {
 }
 
 extension PopupAction {
+    /// Adds the output or takes it away, where the action itself would play only there.
+    @MainActor
+    func combining(in model: RouterModel) -> PopupAction {
+        guard case .use(let volume) = kind, direction == .output, let device else { return self }
+        if model.isActive(device, .output) { return PopupAction(.stop, device, .output, "Stop playing on ") }
+        return PopupAction(.combine(volume: Self.canCombine(device, in: model) ? volume : nil), device, .output, "Also play on ")
+    }
+
+    @MainActor
+    private static func canCombine(_ device: Device, in model: RouterModel) -> Bool {
+        canUseRouter(model) && !(model.active(.output) + [device]).contains { $0.playsAlone }
+    }
+
+    @MainActor
+    private static func canUseRouter(_ model: RouterModel) -> Bool {
+        model.snapshot.driverInstalled && model.snapshot.microphoneAccess != .denied
+    }
+
     /// What the text can mean, the best guess first.
     @MainActor
     static func matching(_ query: String, in model: RouterModel) -> [PopupAction] {
@@ -54,8 +64,11 @@ extension PopupAction {
         let digits = words(others.remove(at: number))
         let isInAName = !parts[number].hasSuffix("%") && model.snapshot.devices.contains { !Set(words($0.name)).isDisjoint(with: digits) }
         let named = isInAName ? matching(words(query: parts), nil, in: model) : []
-        let found = named + matching(words(query: others), volume(parts[number]), in: model).filter { !named.contains($0) }
-        return found.filter { $0.kind != .keep } + found.filter { $0.kind == .keep }
+        let leveled = matching(words(query: others), volume(parts[number]), in: model).filter { !named.contains($0) }
+        if named.isEmpty { return leveled }
+        // For a device in use, the number is more likely its volume than its name.
+        func isInUse(_ action: PopupAction) -> Bool { action.device.map { model.isActive($0, action.direction) } ?? false }
+        return named.filter { !isInUse($0) } + leveled.filter(isInUse) + named.filter(isInUse) + leveled.filter { !isInUse($0) }
     }
 
     private static func volume(_ part: String) -> Int? {
@@ -102,7 +115,10 @@ extension PopupAction {
         }
         // The start of a word counts first. Without any, "pods" still finds "AirPods".
         let exact = all.filter { $0.matches(typed, anywhere: false) }
-        return (exact.isEmpty ? all.filter { $0.matches(typed, anywhere: true) } : exact).map(\.action)
+        let found = (exact.isEmpty ? all.filter { $0.matches(typed, anywhere: true) } : exact).map(\.action)
+        // One device can be both an output and a microphone.
+        let asksForMicrophone = typed.contains { $0.count > 1 && "microphone".hasPrefix($0) }
+        return asksForMicrophone ? found.filter { $0.direction == .input } + found.filter { $0.direction == .output } : found
     }
 
     @MainActor
@@ -112,43 +128,48 @@ extension PopupAction {
             model.devices(direction).filter { !model.isActive($0, direction) }.map { ($0, direction) }
         }
         let playing = model.active(.output)
-        let canUseRouter = model.snapshot.driverInstalled && model.snapshot.microphoneAccess != .denied
         let subject: [Direction: [String]] = [.output: ["sound", "output"], .input: ["mic", "microphone", "input"]]
+        let using: [Direction: [String]] = [.output: ["play", "on", "use", "switch", "to"], .input: ["use", "switch", "to", "as", "the"]]
         var found: [Candidate] = []
 
         /// Tells the two sides of a headset apart.
         func side(_ device: Device, _ direction: Direction) -> String {
             direction == .input && model.devices(.output).contains { $0.name == device.name } ? " (microphone)" : ""
         }
-        func setVolume(_ device: Device, _ direction: Direction, isInUse: Bool) {
-            guard let volume, model.canChangeVolume(device, direction) else { return }
-            let now = Int((model.volume(device, direction) * 100).rounded())
-            found.append(Candidate(
-                action: PopupAction(.setVolume(volume), device, direction, "Set ", side(device, direction) + " to \(volume)%", detail: "Now \(now)%"),
-                verbs: ["set", "volume", "level", "to", "at"] + subject[direction]!,
-                needed: isInUse ? [] : ["set", "volume", "level"], needsName: !isInUse))
-        }
-        for (device, direction) in inUse { setVolume(device, direction, isInUse: true) }
-
         /// Nil when the device would play at another volume than the sentence says.
         func level(_ device: Device, _ direction: Direction) -> Int? {
-            device[direction]?.hasVolume == true || canUseRouter ? volume : nil
+            device[direction]?.hasVolume == true || canUseRouter(model) ? volume : nil
+        }
+        func setVolume(_ device: Device, _ direction: Direction, isInUse: Bool) {
+            guard let volume, model.canChangeVolume(device, direction) else { return }
+            let needsPermission = level(device, direction) == nil
+            let now = Int((model.volume(device, direction) * 100).rounded())
+            found.append(Candidate(
+                action: PopupAction(.setVolume(volume), device, direction, "Set ", side(device, direction) + " to \(volume)%" + (needsPermission ? " (needs the microphone permission)" : ""), detail: "Now \(now)%"),
+                verbs: ["set", "volume", "level", "to", "at"] + subject[direction]! + (isInUse ? using[direction]! : []),
+                needed: isInUse ? [] : ["set", "volume", "level"], needsName: !isInUse))
         }
         func at(_ level: Int?) -> String { level.map { " at \($0)%" } ?? "" }
-        for (device, direction) in others {
-            let level = level(device, direction), isOutput = direction == .output
-            found.append(Candidate(
-                action: PopupAction(.use(volume: level), device, direction, isOutput ? "Play on " : "Use ", (isOutput ? "" : " as the microphone") + at(level), detail: device.kind.title),
-                verbs: (isOutput ? ["play", "only", "on"] : ["as", "the"]) + ["use", "switch", "to", "at"] + subject[direction]!))
+        // Everything about outputs comes first, so that "headset 40" plays there, also when its
+        // microphone is in use already.
+        for side in Direction.allCases {
+            let isOutput = side == .output
+            for (device, direction) in inUse where direction == side { setVolume(device, side, isInUse: true) }
+            for (device, direction) in others where direction == side {
+                let level = level(device, side)
+                found.append(Candidate(
+                    action: PopupAction(.use(volume: level), device, side, isOutput ? "Play on " : "Use ", (isOutput ? "" : " as the microphone") + at(level), detail: device.kind.title),
+                    verbs: using[side]! + (isOutput ? ["only", "at"] : ["at"]) + subject[side]!))
+            }
         }
         for (device, direction) in others where direction == .output {
-            let canCombine = !(playing + [device]).contains { $0.playsAlone }
-            let level = canCombine && canUseRouter ? level(device, .output) : nil
+            let playsAlone = (playing + [device]).contains { $0.playsAlone }
+            let level = canCombine(device, in: model) ? level(device, .output) : nil
             found.append(Candidate(
                 action: PopupAction(.combine(volume: level), device, .output, "Also play on ", at(level), detail: playing.first.map { "Keeps \($0.name)" } ?? ""),
                 verbs: ["also", "add", "too", "play", "on", "at"],
                 // Only who asks for it has to hear why it doesn't work.
-                needed: canCombine ? [] : ["also", "add", "too"]))
+                needed: playsAlone ? ["also", "add", "too"] : []))
         }
         for (device, direction) in others { setVolume(device, direction, isInUse: false) }
         guard volume == nil else { return found }
@@ -181,7 +202,7 @@ extension PopupAction {
             let isOutput = direction == .output
             found.append(Candidate(
                 action: PopupAction(.keep, device, direction, isOutput ? "Already playing on " : "", isOutput ? "" : " is already the microphone"),
-                verbs: (isOutput ? ["play", "on"] : ["as", "the"]) + ["use", "switch", "to"] + subject[direction]!))
+                verbs: using[direction]! + subject[direction]!))
         }
         return found
     }

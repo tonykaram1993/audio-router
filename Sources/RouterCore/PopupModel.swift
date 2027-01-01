@@ -71,6 +71,15 @@ public final class PopupModel: ObservableObject {
     public func use(_ device: Device, _ direction: Direction) {
         dismissNotice()
         select(device, direction)
+        useOnly(device, direction)
+    }
+
+    private func useOnly(_ device: Device, _ direction: Direction) {
+        // Choosing the only output in use again would forget the unplugged ones that play along
+        // when they come back. It still has to be chosen when it only stands in for another one,
+        // or when macOS plays somewhere else.
+        if direction == .output, model.active(.output).map(\.id) == [device.id], model.choices.outputs.contains(device.id),
+           model.snapshot.defaultOutput == model.wantedDefault(.output) { return }
         model.use(device, direction)
     }
 
@@ -102,7 +111,7 @@ public final class PopupModel: ObservableObject {
         case (.use(let volume), let device?):
             // An output gets its volume first, so that it never starts too loud.
             if direction == .output { setVolume(volume, device, direction) }
-            model.use(device, direction)
+            useOnly(device, direction)
             if direction == .input {
                 if let volume, model.notice?.action != nil { volumeAfterAnswer = (volume, device.id) } else { setVolume(volume, device, direction) }
             }
@@ -112,7 +121,7 @@ public final class PopupModel: ObservableObject {
         case (.stop, let device?):
             model.combine(device)
         case (.keep, let device?):
-            model.use(device, direction)
+            useOnly(device, direction)
         case (.setMuted(let muted), let device?):
             model.setMuted(muted, device, direction)
         case (.hearMic, _): model.toggleHearMic()
@@ -193,14 +202,10 @@ public final class PopupModel: ObservableObject {
                 if isOnlyOne { closeUnlessThereIsANotice() }
             }
         case .combine:
-            guard let device else { break }
-            if direction == .input {
-                if let action { run(action) } else { use(device, .input) }
-            } else if let other = actions.first(where: { $0.device?.id == device.id && $0.changesCombination }) {
-                // With the volume that was typed.
-                run(other)
-            } else {
-                combine(device)
+            if let action {
+                run(action.combining(in: model))
+            } else if let device {
+                if direction == .input { use(device, .input) } else { combine(device) }
             }
         case .mute:
             if let device { model.setMuted(!model.isMuted(device, direction), device, direction) }

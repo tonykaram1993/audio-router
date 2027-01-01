@@ -799,6 +799,28 @@ private let tap = RouterDevices.outputTap, feed = RouterDevices.micFeed
         #expect(desk.system.macCommands.isEmpty)
     }
 
+    @Test func confirmingAnOutputKeepsTheUnpluggedOne() {
+        for act in [{ $0.handle(.use) }, { $0.use($0.rows(.output)[0], .output) }, { $0.query = "big"; $0.handle(.use) }] as [(PopupModel) -> Void] {
+            let desk = Desk()
+            desk.model.use(.monitor, .output)
+            desk.model.combine(.jack)
+            desk.mac { $0.devices.removeAll { $0.id == "jack" } }
+            #expect(desk.outputs == ["monitor"])
+            act(popup(desk).0)
+            desk.mac { $0.devices.append(.jack) }
+            #expect(desk.outputs == ["monitor", "jack"])
+        }
+    }
+
+    @Test func confirmingAStandInKeepsIt() {
+        let desk = Desk()
+        desk.model.use(.jack, .output)
+        desk.mac { $0.devices.removeAll { $0.id == "jack" }; $0.defaultOutput = "speakers" }
+        popup(desk).0.use(.speakers, .output)
+        desk.mac { $0.devices.append(.jack) }
+        #expect(desk.outputs == ["speakers"])
+    }
+
     @Test func aQuestionFromAKeyKeepsItOpenAfterAMessage() {
         let desk = Desk()
         let (popup, closed) = popup(desk)
@@ -901,6 +923,11 @@ private let tap = RouterDevices.outputTap, feed = RouterDevices.micFeed
         #expect(titles("2", desk).first == "Set Desk Speakers to 2%")
         desk.model.use(wide, .output)
         #expect(titles("27", desk).first == "Set 27-inch Display to 27%")
+        desk.model.combine(.speakers)
+        #expect(titles("27", desk).prefix(3) == ["Set 27-inch Display to 27%", "Set Desk Speakers to 27%", "Set Studio Mic to 27%"])
+        #expect(titles("display 27", desk).first == "Set 27-inch Display to 27%")
+        #expect(titles("only 27", desk).first == "Play only on 27-inch Display")
+        #expect(titles("stop 27", desk) == ["Stop playing on 27-inch Display"])
     }
 
     @Test func aNameAloneNeverMutes() {
@@ -976,9 +1003,8 @@ private let tap = RouterDevices.outputTap, feed = RouterDevices.micFeed
         popup.handle(.combine)
         #expect(desk.model.notice != nil)
         #expect(desk.system.macCommands.isEmpty)
-        popup.query = ""
-        // Without a text they change the volume of the device that the last key was about.
-        #expect(popup.handle(.left) && desk.system.macCommands == [.setVolume(.output, "buds", 0.35)])
+        #expect(popup.query.isEmpty)
+        #expect(popup.handle(.left) && desk.system.macCommands == [.setVolume(.output, "speakers", 0.45)])
     }
 
     @Test func tellsTheSidesOfAHeadsetApart() {
@@ -996,11 +1022,44 @@ private let tap = RouterDevices.outputTap, feed = RouterDevices.micFeed
         #expect(popup.marked?.title == "Play on Big Display at 20%")
         popup.handle(.combine)
         #expect(desk.outputs == ["speakers", "monitor"] && desk.model.volume(.monitor, .output) == 0.2)
+        // That is about a volume, so it takes nothing away.
+        popup.query = "big 40"
+        popup.handle(.combine)
+        #expect(desk.outputs == ["speakers", "monitor"] && desk.model.volume(.monitor, .output) == 0.4)
+        popup.query = "use interface 10"
+        popup.handle(.combine)
+        #expect(desk.outputs == ["speakers", "monitor", "jack"] && desk.model.volume(desk.model.device("jack")!, .output) == 0.1)
+        popup.query = "big"
+        popup.handle(.combine)
+        #expect(desk.outputs == ["speakers", "jack"])
+        popup.query = "earbuds 10"
+        popup.handle(.combine)
+        #expect(desk.model.notice != nil && desk.model.volume(desk.model.device("buds")!, .output) == 0.4)
+    }
+
+    @Test func aHeadsetPlaysBeforeItsMicrophoneChanges() {
+        let both = Device(id: "both", name: "USB Headset", kind: .usb, isHeadphones: true, output: .init(), input: .init())
+        let desk = Desk(devices: [.speakers, both, .mic], input: "both")
+        for text in ["headset 40", "use headset 40", "switch to headset 40"] {
+            #expect(titles(text, desk).first == "Play on USB Headset at 40%", "\(text)")
+        }
+        #expect(titles("headset mic 40", desk).first == "Set USB Headset (microphone) to 40%")
+        let named = Device(id: "named", name: "Podcast Microphone", kind: .usb, output: .init(), input: .init())
+        #expect(titles("mic 30", Desk(devices: [.speakers, named], input: "named")).first == "Set Podcast Microphone (microphone) to 30%")
+    }
+
+    @Test func playWithAVolumeWorksForWhatPlaysAlready() {
+        let desk = Desk(output: "buds")
+        for text in ["play earbuds 40", "use earbuds 40", "play on earbuds at 40%", "switch to earbuds 40"] {
+            #expect(titles(text, desk).first == "Set Earbuds to 40%", "\(text)")
+        }
+        #expect(titles("use studio as the mic at 40", desk) == ["Set Studio Mic to 40%"])
     }
 
     @Test func offersNoVolumeThatWouldNotWork() {
         let denied = Desk(access: .denied)
         #expect(titles("big 30", denied) == ["Play on Big Display", "Also play on Big Display"])
+        #expect(titles("30", Desk(output: "monitor", access: .denied)).first == "Set Big Display to 30% (needs the microphone permission)")
         // Combining fails, so it must not change the volume either.
         for desk in [denied, Desk(driver: false)] {
             #expect(!run("+ interface 20", desk) && desk.system.macCommands.isEmpty)
