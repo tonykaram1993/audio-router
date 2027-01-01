@@ -6,7 +6,7 @@ import RouterCore
 /// icon, and the icon turns red when the microphone is at its limit.
 @MainActor
 final class MenuBarIcon {
-    private static let symbol = "hifispeaker.and.homepod.fill"
+    private static let symbol = "hifispeaker.fill"
     private static let meterSize = NSSize(width: 5, height: 15), gap: CGFloat = 4
 
     private let button: NSButton
@@ -48,7 +48,7 @@ final class MenuBarIcon {
     /// The symbol with room for the meter on its right.
     private static func image(isMaxed: Bool, space: CGFloat, _ text: String) -> NSImage? {
         guard var symbol = NSImage(systemSymbolName: symbol, accessibilityDescription: text) else { return nil }
-        if isMaxed { symbol = symbol.withSymbolConfiguration(.init(paletteColors: [.systemRed])) ?? symbol }
+        if isMaxed { symbol = symbol.withSymbolConfiguration(.init(hierarchicalColor: .systemRed)) ?? symbol }
         let size = symbol.size
         let image = NSImage(size: NSSize(width: size.width + space, height: size.height), flipped: false) { _ in
             symbol.draw(in: NSRect(origin: .zero, size: size))
