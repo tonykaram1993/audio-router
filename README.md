@@ -2,7 +2,7 @@
 
 A menu bar app for macOS that decides where sound goes: to one output or several at once, from the microphone you want, with a volume for each.
 
-> **Early.** It works on the one Mac it was made on, with macOS 27.3 on Apple silicon, a USB microphone, a display, and Bluetooth headphones. Unplugging devices in the middle of something, sleep and long calls are not tested well yet.
+> **Early.** It works on the one Mac it was made on, with macOS 27.3 on Apple silicon, a USB microphone, a display, and Bluetooth headphones. Sharing the Mac's sound, changing microphones during a recording, unplugging devices, sleep and long calls are not tested on a real Mac yet.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/popup-dark.png">
