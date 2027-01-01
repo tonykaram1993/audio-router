@@ -1,20 +1,25 @@
+import Foundation
 @testable import RouterCore
 
 /// A Mac made of plain values. It does what macOS does with each command.
 @MainActor
 final class FakeSystem: AudioSystem {
     var onChange: ((Snapshot) -> Void)?
+    var onPeak: ((Float) -> Void)?
     var mac: Snapshot
     var commands: [Command] = []
     var routes: Set<Route> = []
     var allowsMicrophone = true
     var finished = false
+    var isWatched = false
+    var measured: String?
 
     init(_ mac: Snapshot) { self.mac = mac }
 
     func start() { publish() }
     func publish() { onChange?(mac) }
     func finish() { finished = true }
+    func watch(_ isVisible: Bool, measuring microphone: String?) { (isWatched, measured) = (isVisible, microphone) }
 
     func send(_ command: Command, revision: Int) {
         commands.append(command)
@@ -23,6 +28,7 @@ final class FakeSystem: AudioSystem {
         case .setDefault(let direction, let id): mac[direction] = id
         case .setVolume(let direction, let id, let value): change(id, direction) { $0.volume = value }
         case .setMuted(let direction, let id, let value): change(id, direction) { $0.muted = value }
+        case .setGain(let id, let value): change(id, .input) { $0.gain = value }
         case .setRoutes(let new): routes = new
         case .askForMicrophone: mac.microphoneAccess = allowsMicrophone ? .granted : .denied
         }
@@ -63,12 +69,15 @@ struct Desk {
     let system: FakeSystem
     let store: FakeStore
     let model: RouterModel
+    let clock = Clock()
+
+    final class Clock { var time: TimeInterval = 100 }
 
     init(devices: [Device] = [.speakers, .monitor, .jack, .buds, .tv, .mic, .phone, .budsMic], output: String = "speakers", input: String = "mic", driver: Bool = true, access: MicrophoneAccess = .granted, choices: Choices = Choices()) {
         system = FakeSystem(Snapshot(devices: devices, defaultOutput: output, defaultInput: input, driverInstalled: driver, microphoneAccess: access))
         store = FakeStore()
         store.choices = choices
-        model = RouterModel(system: system, store: store)
+        model = RouterModel(system: system, store: store, now: { [clock] in clock.time })
         model.start()
     }
 

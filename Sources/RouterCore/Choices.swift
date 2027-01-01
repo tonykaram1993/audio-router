@@ -9,6 +9,8 @@ public struct Choices: Codable, Equatable, Sendable {
     /// Levels for devices without a volume control of their own, by `key`.
     public var volumes: [String: Float] = [:]
     public var muted: Set<String> = []
+    /// Outputs that have a volume control but ignore it, so the app does their volume.
+    public var ignoresVolume: Set<String> = []
     /// Extra delay per output in seconds, for combined outputs.
     public var delays: [String: Double] = [:]
     /// Where to hear the microphone. Nil follows the output.
@@ -16,6 +18,8 @@ public struct Choices: Codable, Equatable, Sendable {
     public var monitorVolume: Float = 0.7
     /// How loud others hear the Mac's sound when it is shared.
     public var shareVolume: Float = 0.7
+    /// Sends a notification when the microphone is at its limit.
+    public var notifiesWhenMaxed = false
     /// The real devices that took over from the Router devices when the app quit. When they
     /// are still the default at the next launch, the app picks up where it stopped.
     public var handedBack: [String: String] = [:]
@@ -36,10 +40,12 @@ public struct Choices: Codable, Equatable, Sendable {
         inputs = (try? values.decode([String].self, forKey: .inputs)) ?? []
         volumes = (try? values.decode([String: Float].self, forKey: .volumes)) ?? [:]
         muted = (try? values.decode(Set<String>.self, forKey: .muted)) ?? []
+        ignoresVolume = (try? values.decode(Set<String>.self, forKey: .ignoresVolume)) ?? []
         delays = (try? values.decode([String: Double].self, forKey: .delays)) ?? [:]
         monitorOutput = try? values.decode(String.self, forKey: .monitorOutput)
         monitorVolume = (try? values.decode(Float.self, forKey: .monitorVolume)) ?? 0.7
         shareVolume = (try? values.decode(Float.self, forKey: .shareVolume)) ?? 0.7
+        notifiesWhenMaxed = (try? values.decode(Bool.self, forKey: .notifiesWhenMaxed)) ?? false
         handedBack = (try? values.decode([String: String].self, forKey: .handedBack)) ?? [:]
     }
 }

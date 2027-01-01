@@ -345,6 +345,9 @@ static void test_devices(void)
         for (int f = 0; f < N * 2; f++) { finite = finite && isfinite(out[0][f]); worst = fmaxf(worst, fabsf(out[0][f])); }
     }
     CHECK(finite && worst > 0.9f && worst <= 0.9901f, "limiter: peak %f", (double)worst);
+    float peak = rt_source_take_peak(source);
+    CHECK(fabsf(peak - 0.8f) < 0.001f, "the source's peak: %f", (double)peak);
+    CHECK(rt_source_take_peak(source) == 0.0f, "a peak is taken once");
     for (int r = 0; r <= RT_MAX_ROUTES; r++) { rt_source_remove(source, routes[r]); rt_sink_remove(sink, routes[r]); rt_route_destroy(routes[r]); }
     rt_source_destroy(source);
     rt_sink_destroy(sink);

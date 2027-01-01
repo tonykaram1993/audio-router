@@ -16,12 +16,15 @@ public struct Device: Identifiable, Equatable, Sendable {
         public var hasMute: Bool
         public var volume: Float
         public var muted: Bool
+        /// The gain that the knob on a microphone sets, on top of the volume.
+        public var gain: Float?
 
-        public init(hasVolume: Bool = true, hasMute: Bool = true, volume: Float = 1, muted: Bool = false) {
+        public init(hasVolume: Bool = true, hasMute: Bool = true, volume: Float = 1, muted: Bool = false, gain: Float? = nil) {
             self.hasVolume = hasVolume
             self.hasMute = hasMute
             self.volume = volume
             self.muted = muted
+            self.gain = gain
         }
     }
 

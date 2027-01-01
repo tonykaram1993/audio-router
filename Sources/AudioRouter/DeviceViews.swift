@@ -56,6 +56,36 @@ struct LevelView: View {
     }
 }
 
+/// How loud the microphone is, in red while it is at its limit.
+struct MicrophoneMeter: View {
+    @ObservedObject var level: MicrophoneLevel
+
+    var body: some View {
+        if let value = level.level {
+            HStack(spacing: 8) {
+                GeometryReader { space in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(.secondary.opacity(0.2))
+                        Capsule().fill(Self.color(value, isMaxed: level.isMaxed)).frame(width: space.size.width * CGFloat(value))
+                    }
+                }
+                .frame(height: 5)
+                Text(level.isMaxed ? "Max" : "").font(.caption.weight(.semibold)).foregroundStyle(.red)
+                    .frame(width: 34, alignment: .trailing)
+            }
+            .help(level.isMaxed ? "The microphone is at its limit, so you sound distorted. Turn it down." : "How loud your microphone is")
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Microphone level")
+            .accessibilityValue(level.isMaxed ? "At its limit" : "\(Int((value * 100).rounded())) percent")
+        }
+    }
+
+    static func color(_ value: Float, isMaxed: Bool) -> Color {
+        // -12 and -3 dB.
+        isMaxed ? .red : value > 0.95 ? .orange : value > 0.8 ? .yellow : .green
+    }
+}
+
 struct NoticeView: View {
     let notice: Notice
     @ObservedObject var model: RouterModel

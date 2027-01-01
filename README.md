@@ -2,7 +2,7 @@
 
 A menu bar app for macOS that decides where sound goes: to one output or several at once, from the microphone you want, with a volume for each.
 
-> **Early and untested.** The code builds and its tests pass, but they run on simulated devices. The driver has not been loaded by macOS yet, and no sound has gone through the app on a real Mac. Don't rely on it.
+> **Early.** It works on the one Mac it was made on, with macOS 27.3 on Apple silicon, a USB microphone, a display, and Bluetooth headphones. Unplugging devices in the middle of something, sleep and long calls are not tested well yet.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/popup-dark.png">
@@ -23,8 +23,11 @@ A menu bar app for macOS that decides where sound goes: to one output or several
 ## What it does
 
 - **Outputs:** switch between them, or play on several wired ones at once. Bluetooth and AirPlay always play alone, because they lag behind.
-- **Volume and mute** for every output and microphone, also for displays that have no volume control of their own.
+- **Volume and mute** for every output and microphone, also for displays that have no volume control of their own, and for outputs that ignore theirs (turn those on in the settings).
 - **Delay** per output, to line up combined ones.
+- **Microphone level,** in the menu, and next to the menu bar icon while an app uses the microphone. The icon turns red when the microphone is at its limit, and a notification can tell you too.
+- **Microphone knob:** the gain on a Logitech Yeti X itself has its own slider.
+- **Your microphone stays:** when a headset connects, macOS likes to switch to its microphone. Audio Router switches back, unless you chose it yourself.
 - **Hear your microphone** in your headphones or on any other output. It stops by itself when it starts to howl. Over Bluetooth you hear yourself late.
 - **Share the Mac's sound** in a call, together with your voice.
 - **Router Output and Router Mic:** two virtual devices that any app can pick. You can then change the real devices behind them in the middle of a call. Apps can still pick a real device and skip Audio Router.
@@ -62,6 +65,7 @@ You need macOS 15 or later and Apple's Command Line Tools (`xcode-select --insta
 scripts/test.sh             # runs all tests, installs nothing
 scripts/build-app.sh        # builds "build/Audio Router.app"
 scripts/install-driver.sh   # asks first, needs your password and a restart
+scripts/create-certificate.sh   # optional, see Permission
 scripts/uninstall-driver.sh
 ```
 
@@ -88,7 +92,7 @@ your microphone ──> app ──> hidden feed ──> Router Mic ──> apps
 
 Apps play straight to the real device whenever that is enough. The Router is in between only for things that need it.
 
-**Permission:** the app asks for the microphone the first time you use something that needs it. Passing on the sound of other apps counts as using a microphone too. Nothing is recorded, and the app makes no network connections.
+**Permission:** the app asks for the microphone the first time you use something that needs it. Passing on the sound of other apps counts as using a microphone too. Nothing is recorded, and the app makes no network connections. Without a certificate of your own, macOS asks again after every build. `scripts/create-certificate.sh` makes one in your keychain.
 
 **Quitting** puts macOS back on a real output and microphone. If the app crashes while macOS uses Router Output, there is no sound until you start it again or pick another output.
 

@@ -34,13 +34,15 @@ public struct Snapshot: Equatable, Sendable {
     /// Whether an app plays to Router Output or records from Router Mic right now.
     public var routerOutputInUse: Bool
     public var routerMicInUse: Bool
+    /// The inputs, Router Mic included, that other apps record from right now.
+    public var inputsInUse: Set<String>
     public var microphoneAccess: MicrophoneAccess
     /// A guarded route heard a howl and is silent now.
     public var howled: Bool
     /// The last command that is part of this snapshot.
     public var revision: Int
 
-    public init(devices: [Device] = [], defaultOutput: String? = nil, defaultInput: String? = nil, driverInstalled: Bool = false, routerOutput: Device.Side = .init(), routerOutputInUse: Bool = false, routerMicInUse: Bool = false, microphoneAccess: MicrophoneAccess = .notAsked, howled: Bool = false, revision: Int = 0) {
+    public init(devices: [Device] = [], defaultOutput: String? = nil, defaultInput: String? = nil, driverInstalled: Bool = false, routerOutput: Device.Side = .init(), routerOutputInUse: Bool = false, routerMicInUse: Bool = false, inputsInUse: Set<String> = [], microphoneAccess: MicrophoneAccess = .notAsked, howled: Bool = false, revision: Int = 0) {
         self.devices = devices
         self.defaultOutput = defaultOutput
         self.defaultInput = defaultInput
@@ -48,6 +50,7 @@ public struct Snapshot: Equatable, Sendable {
         self.routerOutput = routerOutput
         self.routerOutputInUse = routerOutputInUse
         self.routerMicInUse = routerMicInUse
+        self.inputsInUse = inputsInUse
         self.microphoneAccess = microphoneAccess
         self.howled = howled
         self.revision = revision
@@ -67,6 +70,8 @@ public enum Command: Equatable, Sendable {
     case setDefault(Direction, String)
     case setVolume(Direction, String, Float)
     case setMuted(Direction, String, Bool)
+    /// Turns the knob of a microphone.
+    case setGain(String, Float)
     /// All routes that should run from now on.
     case setRoutes(Set<Route>)
     case askForMicrophone
@@ -76,9 +81,13 @@ public enum Command: Equatable, Sendable {
 public protocol AudioSystem: AnyObject {
     /// Called with a new snapshot after every change and after every command.
     @MainActor var onChange: ((Snapshot) -> Void)? { get set }
+    /// Called many times a second with the loudest sample of the measured microphone.
+    @MainActor var onPeak: ((Float) -> Void)? { get set }
     @MainActor func start()
     /// Runs commands in order, in the background. `revision` comes back in the snapshots.
     @MainActor func send(_ command: Command, revision: Int)
+    /// Whether the user is looking, and which microphone to measure for them.
+    @MainActor func watch(_ isVisible: Bool, measuring microphone: String?)
     /// Waits until everything sent so far is done, then stops all sound.
     @MainActor func finish()
 }

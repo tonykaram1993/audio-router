@@ -195,6 +195,53 @@ private let tap = RouterDevices.outputTap, feed = RouterDevices.micFeed
         #expect(desk.system.mac.devices[0].output == Device.Side(volume: 0.3, muted: false))
     }
 
+    @Test func anOutputThatIgnoresItsVolumeGetsItFromTheApp() {
+        let desk = Desk(output: "jack")
+        let jack = { desk.model.device("jack")! }
+        #expect(desk.model.outputsWithVolume.map(\.id) == ["speakers", "jack"])
+        desk.model.setIgnoresVolume(true, jack())
+        #expect(desk.model.volume(jack(), .output) == 0.6)      // The slider stays where it was.
+        #expect(desk.system.mac.defaultOutput == RouterDevices.output)
+        desk.mac { $0.routerOutputInUse = true }
+        desk.model.setVolume(0.5, jack(), .output)
+        #expect(desk.route(tap, "jack")?.gain == 0.25)
+        #expect(desk.system.mac.devices.first { $0.id == "jack" }?.output?.volume == 0.6)
+        desk.model.combine(.speakers)
+        #expect(desk.route(tap, "jack")?.gain == 0.25 && desk.route(tap, "speakers")?.gain == 1)
+        desk.model.use(jack(), .output)
+        #expect(desk.model.outputsWithVolume.map(\.id) == ["speakers", "jack"])
+
+        desk.model.quit()
+        let next = Desk(output: "jack", choices: desk.store.choices)
+        #expect(next.model.volume(next.model.device("jack")!, .output) == 0.5)
+        #expect(next.system.mac.defaultOutput == RouterDevices.output)
+
+        next.model.setIgnoresVolume(false, next.model.device("jack")!)
+        #expect(next.system.mac.defaultOutput == "jack")
+        #expect(next.system.mac.devices.first { $0.id == "jack" }?.output == Device.Side(volume: 0.5))
+        next.system.publish()
+        #expect(next.model.volume(next.model.device("jack")!, .output) == 0.5)
+    }
+
+    @Test func aMuteMovesAlongWithTheVolume() {
+        let desk = Desk(output: "jack")
+        desk.model.setMuted(true, .jack, .output)
+        desk.model.setIgnoresVolume(true, desk.model.device("jack")!)
+        #expect(desk.model.isMuted(desk.model.device("jack")!, .output))
+        #expect(desk.system.mac.devices.first { $0.id == "jack" }?.output?.muted == false)
+        desk.model.setIgnoresVolume(false, desk.model.device("jack")!)
+        #expect(desk.system.mac.devices.first { $0.id == "jack" }?.output?.muted == true)
+    }
+
+    @Test func withoutTheDriverAnOutputKeepsItsOwnVolume() {
+        var choices = Choices()
+        choices.ignoresVolume = ["jack"]
+        let desk = Desk(output: "jack", driver: false, choices: choices)
+        #expect(desk.model.volume(desk.model.device("jack")!, .output) == 0.6)
+        desk.model.setIgnoresVolume(false, .jack)
+        #expect(desk.store.choices.ignoresVolume == ["jack"])
+    }
+
     @Test func volumesStayInRange() {
         let desk = Desk()
         desk.model.setVolume(7, .speakers, .output)
@@ -241,6 +288,125 @@ private let tap = RouterDevices.outputTap, feed = RouterDevices.micFeed
         #expect(desk.model.notice?.action == .useBluetoothMic("budsMic"))
         desk.model.confirmNotice()
         #expect(desk.inputs == ["budsMic"] && desk.system.mac.defaultInput == "budsMic")
+    }
+}
+
+@MainActor @Suite struct TheLevelOfTheMicrophone {
+    @Test func isMeasuredOnlyWhileSomeoneLooks() {
+        let desk = Desk()
+        #expect(desk.system.measured == nil && !desk.system.isWatched)
+        desk.model.show(.menu, true)
+        desk.model.show(.popup, true)
+        #expect(desk.system.measured == "mic" && desk.system.isWatched)
+        desk.system.onPeak?(0.1)
+        #expect(desk.model.microphoneLevel.level != nil)
+        desk.model.show(.menu, false)
+        #expect(desk.system.measured == "mic")
+        desk.model.show(.popup, false)
+        #expect(desk.system.measured == nil && !desk.system.isWatched)
+        desk.system.onPeak?(0.1)                // One that was still on its way.
+        #expect(desk.model.microphoneLevel.level == nil)
+        #expect(desk.system.macCommands.isEmpty)
+    }
+
+    @Test func leavesHeadsetsAndPhonesAlone() {
+        let desk = Desk()
+        desk.model.show(.menu, true)
+        desk.model.use(.phone, .input)
+        #expect(desk.system.measured == nil)
+        desk.mac { $0.routerMicInUse = true }   // An app records it anyway.
+        #expect(desk.system.measured == "phone")
+        desk.mac { $0.routerMicInUse = false }
+        #expect(desk.system.measured == nil)
+        desk.model.use(.budsMic, .input)
+        desk.model.confirmNotice()
+        #expect(desk.inputs == ["budsMic"] && desk.system.measured == nil && desk.system.isWatched)
+    }
+
+    @Test func isMeasuredWhileAnAppUsesIt() {
+        let desk = Desk()
+        desk.mac { $0.inputsInUse = ["phone"] }
+        #expect(desk.system.measured == nil && !desk.model.microphoneLevel.isInUse)
+        for input in ["mic", RouterDevices.mic] {
+            desk.mac { $0.inputsInUse = [input] }
+            #expect(desk.system.measured == "mic" && desk.model.microphoneLevel.isInUse && !desk.system.isWatched)
+            desk.mac { $0.inputsInUse = [] }
+            #expect(desk.system.measured == nil && !desk.model.microphoneLevel.isInUse)
+        }
+        desk.model.toggleShareSound()
+        #expect(!desk.model.microphoneLevel.isInUse)
+
+        // A call already put the headset in call quality.
+        let headset = Desk(input: "budsMic")
+        headset.mac { $0.inputsInUse = ["budsMic"] }
+        #expect(headset.system.measured == "budsMic")
+
+        let denied = Desk(access: .notAsked)
+        denied.mac { $0.inputsInUse = ["mic"] }
+        #expect(denied.system.measured == nil && denied.system.commands.isEmpty)
+    }
+
+    @Test func notifiesNowAndThen() {
+        let desk = Desk()
+        var told: [String] = []
+        desk.model.onMaxed = { told.append($0.id) }
+        desk.mac { $0.inputsInUse = ["mic"] }
+        desk.system.onPeak?(1)
+        #expect(told.isEmpty)               // Off until asked for.
+        desk.model.setNotifiesWhenMaxed(true)
+        #expect(desk.store.choices.notifiesWhenMaxed)
+        desk.system.onPeak?(0.9)
+        #expect(told.isEmpty)
+        desk.system.onPeak?(1)
+        desk.clock.time += 20
+        desk.system.onPeak?(1)
+        #expect(told == ["mic"])
+        desk.clock.time += 20
+        desk.system.onPeak?(1)
+        #expect(told == ["mic", "mic"])
+    }
+
+    @Test func neverAsksForThePermission() {
+        let desk = Desk(access: .notAsked)
+        desk.model.show(.menu, true)
+        #expect(desk.system.measured == nil && desk.system.commands.isEmpty)
+        #expect(desk.model.levelNeedsPermission)
+
+        desk.model.askToMeasure()
+        desk.system.publish()       // The user allows it.
+        #expect(desk.system.measured == "mic" && !desk.model.levelNeedsPermission)
+
+        let denied = Desk(access: .denied)
+        denied.model.askToMeasure()
+        #expect(denied.model.notice?.action == .openMicrophoneSettings)
+    }
+
+    @Test func showsALimitForAMoment() {
+        let meter = MicrophoneLevel()
+        meter.add(peak: 0.1, at: 10)
+        #expect(abs(meter.level! - 2 / 3) < 0.001 && !meter.isMaxed)        // -20 dB.
+        meter.add(peak: 1, at: 10.05)
+        #expect(meter.level == 1 && meter.isMaxed)
+        meter.add(peak: 0, at: 11)
+        #expect(meter.level! > 0.3 && meter.level! < 0.6 && meter.isMaxed)
+        meter.add(peak: 0.1, at: 15)
+        #expect(meter.isMaxed)
+        meter.add(peak: .nan, at: 15.1)
+        meter.add(peak: 0, at: 17)
+        #expect(!meter.isMaxed && meter.level == 0)
+    }
+
+    @Test func theKnobHasItsOwnSlider() {
+        var mic = Device.mic
+        mic.input?.gain = 0.22
+        let desk = Desk(devices: [.speakers, mic, .phone])
+        #expect(desk.model.gain(desk.model.device("mic")!) == 0.22 && desk.model.gain(.phone) == nil)
+        desk.model.setGain(3, desk.model.device("mic")!)
+        #expect(desk.system.mac.devices[1].input == Device.Side(volume: 0.7, gain: 1))
+        desk.mac { $0.devices[1].input?.gain = 0.5 }            // Someone turned the knob.
+        #expect(desk.model.gain(desk.model.device("mic")!) == 0.5)
+        desk.model.setGain(0.5, .phone)
+        #expect(desk.system.macCommands == [.setGain("mic", 1)])
     }
 }
 
@@ -395,9 +561,70 @@ private let tap = RouterDevices.outputTap, feed = RouterDevices.micFeed
         let desk = Desk()
         desk.model.combine(.monitor)
         let sent = desk.system.macCommands.count
-        desk.mac { $0.defaultOutput = "jack"; $0.defaultInput = "phone" }
+        desk.mac { $0.defaultOutput = "jack" }
+        desk.clock.time += 10
+        desk.mac { $0.defaultInput = "phone" }
         #expect(desk.outputs == ["jack"] && desk.inputs == ["phone"])
         #expect(desk.system.macCommands.count == sent)
+    }
+
+    @Test func theMicrophoneStaysWhenAHeadsetConnects() {
+        // macOS makes these changes in any order and with pauses in between.
+        let steps: [(inout Snapshot) -> Void] = [
+            { $0.devices += [.buds, .budsMic] }, { $0.defaultOutput = "buds" }, { $0.defaultInput = "budsMic" },
+        ]
+        for order in [[0, 1, 2], [0, 2, 1]] {
+            for pause in [0, 0.5, 1.5] {
+                let desk = Desk(devices: [.speakers, .mic, .phone])
+                for step in order {
+                    desk.clock.time += pause
+                    desk.mac(steps[step])
+                    desk.system.publish()
+                }
+                #expect(desk.outputs == ["buds"] && desk.inputs == ["mic"])
+                #expect(desk.system.mac.defaultInput == "mic" && desk.system.mac.defaultOutput == "buds")
+            }
+        }
+        let atOnce = Desk(devices: [.speakers, .mic])
+        atOnce.mac { mac in steps.forEach { $0(&mac) } }
+        #expect(atOnce.system.mac.defaultInput == "mic" && atOnce.outputs == ["buds"])
+    }
+
+    @Test func theMicrophoneStaysWhenTheOutputIsChosenHere() {
+        let desk = Desk()
+        desk.model.use(.buds, .output)
+        desk.clock.time += 1
+        desk.mac { $0.defaultInput = "budsMic" }
+        #expect(desk.system.mac.defaultInput == "mic" && desk.inputs == ["mic"])
+    }
+
+    @Test func theMicrophoneOfAHeadsetCanStillBeChosen() {
+        let inMacOS = Desk()
+        inMacOS.mac { $0.defaultInput = "budsMic" }
+        #expect(inMacOS.inputs == ["budsMic"])
+        inMacOS.clock.time += 10
+        inMacOS.mac { $0.defaultOutput = "buds" }
+        #expect(inMacOS.inputs == ["budsMic"] && inMacOS.system.mac.defaultInput == "budsMic")
+
+        let here = Desk()
+        here.model.use(.buds, .output)
+        here.model.use(.budsMic, .input)
+        here.model.confirmNotice()
+        here.system.publish()
+        here.mac { $0.defaultOutput = "speakers" }
+        #expect(here.inputs == ["budsMic"] && here.system.mac.defaultInput == "budsMic")
+    }
+
+    @Test func aMicrophoneThatIsGoneIsReplaced() {
+        let desk = Desk()
+        desk.mac {
+            $0.devices.removeAll { $0.id == "mic" }
+            $0.defaultInput = "phone"
+        }
+        #expect(desk.inputs == ["phone"] && desk.system.mac.defaultInput != "mic")
+        desk.clock.time += 60
+        desk.mac { $0.devices.append(.mic) }
+        #expect(desk.inputs == ["mic"] && desk.system.mac.defaultInput == "mic")
     }
 
     @Test func anotherAppsVirtualDeviceIsLeftAlone() {
@@ -424,9 +651,10 @@ private let tap = RouterDevices.outputTap, feed = RouterDevices.micFeed
             desk.system.allowsMicrophone = Bool.random()
             var steps: [String] = []
             for _ in 0..<80 {
-                let step = Int.random(in: 0..<12, using: &random)
+                let step = Int.random(in: 0..<13, using: &random)
                 let device = all.randomElement()!, direction: Direction = device.output != nil ? .output : .input
                 steps.append("\(step) \(device.id)")
+                desk.clock.time += .random(in: 0...6)
                 switch step {
                 case 0, 1: desk.model.use(device, direction)
                 case 2, 3: if direction == .output, desk.model.device(device.id) != nil { desk.model.combine(device) }
@@ -442,6 +670,7 @@ private let tap = RouterDevices.outputTap, feed = RouterDevices.micFeed
                 }
                 case 9: desk.mac { $0.routerOutputInUse.toggle(); $0.routerMicInUse.toggle() }
                 case 10: desk.model.toggleShareSound()
+                case 11: desk.model.setIgnoresVolume(.random(), device)
                 default: desk.mac { if $0.devices.contains(where: { $0.id == device.id }) { $0[direction] = device.id } }
                 }
                 desk.system.publish()
@@ -536,6 +765,8 @@ private let tap = RouterDevices.outputTap, feed = RouterDevices.micFeed
         var choices = Choices()
         choices.outputs = ["a", "b"]
         choices.muted = ["output:a"]
+        choices.ignoresVolume = ["b"]
+        choices.notifiesWhenMaxed = true
         choices.monitorOutput = "c"
         #expect(try JSONDecoder().decode(Choices.self, from: JSONEncoder().encode(choices)) == choices)
         let odd = try JSONDecoder().decode(Choices.self, from: Data(#"{"outputs":["a"],"volumes":7}"#.utf8))

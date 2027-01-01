@@ -399,6 +399,7 @@ static double callback_time(const AudioTimeStamp* now)
 
 struct rt_source {
     slots slots;
+    _Atomic(float) peak;
     float stereo[CHUNK * CHANNELS];
 };
 
@@ -420,6 +421,11 @@ bool rt_source_add(rt_source* source, rt_route* route)
 void rt_source_remove(rt_source* source, rt_route* route)
 {
     slots_remove(&source->slots, route);
+}
+
+float rt_source_take_peak(rt_source* source)
+{
+    return atomic_exchange_explicit(&source->peak, 0.0f, memory_order_relaxed);
 }
 
 typedef struct {
@@ -470,6 +476,7 @@ OSStatus rt_source_io(AudioObjectID device, const AudioTimeStamp* now, const Aud
             right = left;       // A mono microphone plays on both sides.
         }
         uint32_t frames = frames_in(input);
+        float peak = 0.0f;
         for (uint32_t done = 0; done < frames && frames <= MAX_CALLBACK; ) {
             uint32_t count = frames - done < CHUNK ? frames - done : CHUNK;
             for (uint32_t frame = 0; frame < count; frame++) {
@@ -478,6 +485,7 @@ OSStatus rt_source_io(AudioObjectID device, const AudioTimeStamp* now, const Aud
                 // Drops NaN and infinity, which would stay in the filters for good.
                 source->stereo[frame * CHANNELS] = fabsf(l) < 64.0f ? l : 0.0f;
                 source->stereo[frame * CHANNELS + 1] = fabsf(r) < 64.0f ? r : 0.0f;
+                peak = fmaxf(peak, fmaxf(fabsf(source->stereo[frame * CHANNELS]), fabsf(source->stereo[frame * CHANNELS + 1])));
             }
             for (int index = 0; index < RT_MAX_ROUTES; index++) {
                 rt_route* route = atomic_load(&source->slots.routes[index]);
@@ -490,6 +498,9 @@ OSStatus rt_source_io(AudioObjectID device, const AudioTimeStamp* now, const Aud
             }
             done += count;
         }
+        // Tries again only when the control thread has just taken the old peak.
+        float before = atomic_load_explicit(&source->peak, memory_order_relaxed);
+        while (peak > before && !atomic_compare_exchange_weak_explicit(&source->peak, &before, peak, memory_order_relaxed, memory_order_relaxed)) { }
     }
     atomic_fetch_sub(&source->slots.inside, 1);
     return noErr;

@@ -67,6 +67,8 @@ void       rt_source_destroy(rt_source* source);
 bool       rt_source_add(rt_source* source, rt_route* route);
 /// Returns once the device's thread no longer uses the route.
 void       rt_source_remove(rt_source* source, rt_route* route);
+/// The loudest sample since the last call, before any gain.
+float      rt_source_take_peak(rt_source* source);
 
 /// The channels, counted from 0, that carry left and right.
 rt_sink* _Nullable   rt_sink_create(uint32_t left_channel, uint32_t right_channel);

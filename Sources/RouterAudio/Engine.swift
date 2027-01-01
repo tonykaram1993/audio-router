@@ -124,14 +124,29 @@ final class Engine {
 
     init(queue: DispatchQueue) { self.queue = queue }
 
+    /// The microphone whose level is wanted, also when no route uses it.
+    private var measured: String?
+
     /// A route that should run does not, for example because its device is just waking up.
-    var isIncomplete: Bool { links.count < wanted.count }
+    var isIncomplete: Bool { links.count < wanted.count || measured.map { sources[$0] == nil } == true }
     var hasGuards: Bool { wanted.values.contains { $0.guarded } }
     var howled: Bool { links.values.contains { rt_route_guard_tripped($0.route) } }
 
     func apply(_ routes: Set<Route>) {
         wanted = Dictionary(routes.map { (Path(source: $0.source, destination: $0.destination), $0) }, uniquingKeysWith: { first, _ in first })
         update()
+    }
+
+    func measure(_ microphone: String?) {
+        guard microphone != measured else { return }
+        measured = microphone
+        update()
+        _ = takePeak()
+    }
+
+    /// The loudest sample of the measured microphone since the last call.
+    func takePeak() -> Float? {
+        measured.flatMap { sources[$0] }.map { rt_source_take_peak($0.client) }
     }
 
     /// Brings what runs in line with what is wanted and with the state of the devices.
@@ -150,14 +165,19 @@ final class Engine {
             rt_route_set_delay(link.route, route.delay)
             rt_route_set_guard(link.route, route.guarded)
         }
+        if let measured, sources[measured] == nil {
+            sources[measured] = Endpoint(uid: measured, direction: .input, queue: queue)
+        }
         stopUnused()
     }
 
     func restart() {
-        let routes = wanted
+        let routes = wanted, microphone = measured
         wanted = [:]
+        measured = nil
         update()
         wanted = routes
+        measured = microphone
         update()
     }
 
@@ -193,6 +213,7 @@ final class Engine {
 
     private func stopUnused() {
         for (uid, source) in sources where !links.values.contains(where: { $0.source === source }) {
+            if uid == measured, source.isCurrent { continue }
             source.stop(queue)
             sources[uid] = nil
         }

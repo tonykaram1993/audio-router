@@ -7,7 +7,9 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let model: RouterModel
     private let settings = AppSettings()
+    private let notifier = Notifier()
     private var statusItem: NSStatusItem?
+    private var icon: MenuBarIcon?
     private let popover = NSPopover()
     private var popup: PopupController?
     private var hotKey: HotKey?
@@ -17,18 +19,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     init(isDemo: Bool) {
         let system: AudioSystem = isDemo ? DemoSystem() : CoreAudioSystem()
         let store: ChoicesStore = isDemo ? DemoStore() : DefaultsStore()
-        model = RouterModel(system: system, store: store) {
+        model = RouterModel(system: system, store: store, openMicrophoneSettings: {
             NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
-        }
+        })
         super.init()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = NSImage(systemSymbolName: "hifispeaker.and.homepod.fill", accessibilityDescription: "Audio Router")
         item.button?.target = self
         item.button?.action = #selector(togglePopover)
         statusItem = item
+        if let button = item.button {
+            icon = MenuBarIcon(button: button, level: model.microphoneLevel) { [weak item] in item?.length = $0 }
+        }
+        notifier.start()
+        model.onMaxed = { [weak self] in self?.notifier.microphoneIsMaxed($0.name) }
 
         popover.behavior = .transient
         popover.delegate = self
@@ -63,16 +69,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.contentViewController?.view.window?.makeKey()
     }
 
+    func popoverWillShow(_ notification: Notification) { model.show(.menu, true) }
+    func popoverDidClose(_ notification: Notification) { model.show(.menu, false) }
+
     private func showSettings() {
         popover.performClose(nil)
         if settingsWindow == nil {
-            let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(settings: settings, model: model)))
+            let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(settings: settings, model: model, notifier: notifier)))
             window.title = "Audio Router Settings"
             window.styleMask = [.titled, .closable]
             window.isReleasedWhenClosed = false
             window.center()
             settingsWindow = window
         }
+        if model.choices.notifiesWhenMaxed { notifier.check() }
         NSApp.activate()
         settingsWindow?.makeKeyAndOrderFront(nil)
     }

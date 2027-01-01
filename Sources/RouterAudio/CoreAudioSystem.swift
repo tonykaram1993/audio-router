@@ -9,6 +9,7 @@ import RouterCore
 /// not marked @MainActor belongs to that queue, except `waiting`, which has a lock.
 public final class CoreAudioSystem: AudioSystem, @unchecked Sendable {
     @MainActor public var onChange: ((Snapshot) -> Void)?
+    @MainActor public var onPeak: ((Float) -> Void)?
 
     /// How long the outputs stay open after the last sound, so that the start of the next one
     /// is not cut off. They do not stay open for good, because that keeps the Mac awake.
@@ -25,6 +26,8 @@ public final class CoreAudioSystem: AudioSystem, @unchecked Sendable {
     private var systemListeners: [Listener] = []
     private var deviceListeners: [Listener] = []
     private var listenedDevices: [AudioObjectID] = []
+    private var processListeners: [Listener] = []
+    private var listenedProcesses: [AudioObjectID] = []
     private var revision = 0
     private var last: Snapshot?
     private var updateIsPlanned = false
@@ -32,6 +35,16 @@ public final class CoreAudioSystem: AudioSystem, @unchecked Sendable {
     private var micLastUsed = Date.distantPast
     private var guardTimer: DispatchSourceTimer?
     private var finished = false
+    private var knobs: [MicrophoneKnob] = []
+    private var levelTimer: DispatchSourceTimer?
+    private lazy var knobReader = MicrophoneKnobs { [weak self] knobs in
+        guard let self else { return }
+        self.queue.async {
+            guard knobs != self.knobs else { return }
+            self.knobs = knobs
+            self.planUpdate()
+        }
+    }
 
     /// Commands wait here, so that a slow device skips the steps of a slider in between.
     private let lock = NSLock()
@@ -57,15 +70,37 @@ public final class CoreAudioSystem: AudioSystem, @unchecked Sendable {
         }
         queue.async { [self] in
             // Listener blocks come on our queue rather than on the main thread.
-            for selector in [kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDefaultInputDevice] {
+            for selector in [kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyProcessObjectList] {
                 listen(HAL.system, HAL.address(selector), &systemListeners) { $0.planUpdate() }
             }
             listen(HAL.system, HAL.address(kAudioHardwarePropertyServiceRestarted), &systemListeners) {
                 $0.listenedDevices = []
+                $0.listenedProcesses = []
                 $0.engine.restart()
                 $0.planUpdate()
             }
+            knobReader.readOnce()
             update()
+        }
+    }
+
+    @MainActor public func watch(_ isVisible: Bool, measuring microphone: String?) {
+        queue.async { [self] in
+            guard !finished else { return }
+            knobReader.follow(isVisible)
+            engine.measure(microphone)
+            if engine.isIncomplete { planUpdate() }
+            levelTimer?.cancel()
+            levelTimer = nil
+            guard microphone != nil else { return }
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now() + 0.05, repeating: 0.05, leeway: .milliseconds(10))
+            timer.setEventHandler { [weak self] in
+                guard let self, let peak = self.engine.takePeak() else { return }
+                DispatchQueue.main.async { MainActor.assumeIsolated { self.onPeak?(peak) } }
+            }
+            timer.resume()
+            levelTimer = timer
         }
     }
 
@@ -79,6 +114,9 @@ public final class CoreAudioSystem: AudioSystem, @unchecked Sendable {
         queue.async { [self] in
             runWaiting()
             finished = true
+            levelTimer?.cancel()
+            knobReader.follow(false)
+            engine.measure(nil)
             engine.apply([])
             done.signal()
         }
@@ -87,7 +125,11 @@ public final class CoreAudioSystem: AudioSystem, @unchecked Sendable {
     }
 
     /// What the app would see, without starting anything.
-    public static func currentSnapshot() -> Snapshot { CoreAudioSystem().makeSnapshot() }
+    public static func currentSnapshot() -> Snapshot {
+        let system = CoreAudioSystem()
+        system.knobs = MicrophoneKnobs.exchange()
+        return system.makeSnapshot()
+    }
 
     // MARK: Commands
 
@@ -103,6 +145,9 @@ public final class CoreAudioSystem: AudioSystem, @unchecked Sendable {
             switch item.command {
             case .setVolume(let direction, let id, _):
                 let replaced = later.contains { if case .setVolume(direction, id, _) = $0.command { true } else { false } }
+                if !replaced { run(item.command) }
+            case .setGain(let id, _):
+                let replaced = later.contains { if case .setGain(id, _) = $0.command { true } else { false } }
                 if !replaced { run(item.command) }
             case .setRoutes:
                 let replaced = later.contains { if case .setRoutes = $0.command { true } else { false } }
@@ -123,6 +168,10 @@ public final class CoreAudioSystem: AudioSystem, @unchecked Sendable {
         case .setMuted(let direction, let id, let muted):
             guard let device = HAL.device(id) else { return }
             HAL.set(device, HAL.address(kAudioDevicePropertyMute, scope(direction)), UInt32(muted ? 1 : 0))
+        case .setGain(let id, let gain):
+            guard let index = knobs.firstIndex(where: { $0.belongs(to: id) }) else { return }
+            knobs[index].gain = gain
+            knobReader.set(gain, uid: id)
         case .setRoutes(let routes): engine.apply(routes)
         case .askForMicrophone:
             AVCaptureDevice.requestAccess(for: .audio) { [weak self] _ in
@@ -160,11 +209,7 @@ public final class CoreAudioSystem: AudioSystem, @unchecked Sendable {
         let hidden = [RouterDevices.outputTap, RouterDevices.micFeed].compactMap(HAL.device)
         let devices = HAL.list(HAL.system, HAL.address(kAudioHardwarePropertyDevices), AudioObjectID(0)) + hidden
         guard devices != listenedDevices else { return }
-        for listener in deviceListeners {
-            var address = listener.address
-            AudioObjectRemovePropertyListenerBlock(listener.object, &address, queue, listener.block)
-        }
-        deviceListeners = []
+        stopListening(&deviceListeners)
         listenedDevices = devices
         for device in devices {
             for scope in [HAL.output, HAL.input] {
@@ -176,6 +221,36 @@ public final class CoreAudioSystem: AudioSystem, @unchecked Sendable {
                 listen(device, HAL.address(selector), &deviceListeners) { $0.planUpdate() }
             }
         }
+    }
+
+    private func listenToProcesses() {
+        let processes = HAL.list(HAL.system, HAL.address(kAudioHardwarePropertyProcessObjectList), AudioObjectID(0))
+        guard processes != listenedProcesses else { return }
+        stopListening(&processListeners)
+        listenedProcesses = processes
+        for process in processes {
+            listen(process, HAL.address(kAudioProcessPropertyIsRunningInput), &processListeners) { $0.planUpdate() }
+            listen(process, HAL.address(kAudioProcessPropertyDevices, HAL.input), &processListeners) { $0.planUpdate() }
+        }
+    }
+
+    private func stopListening(_ list: inout [Listener]) {
+        for listener in list {
+            var address = listener.address
+            AudioObjectRemovePropertyListenerBlock(listener.object, &address, queue, listener.block)
+        }
+        list = []
+    }
+
+    /// What other apps record from. Without our own recording, which would never end if it
+    /// counted as a reason to go on.
+    private func inputsInUse() -> Set<String> {
+        let processes = HAL.list(HAL.system, HAL.address(kAudioHardwarePropertyProcessObjectList), AudioObjectID(0))
+        return Set(processes.flatMap { process -> [String] in
+            guard HAL.value(process, HAL.address(kAudioProcessPropertyIsRunningInput), UInt32(0)) == 1,
+                  HAL.value(process, HAL.address(kAudioProcessPropertyPID), pid_t(0)) != getpid() else { return [] }
+            return HAL.list(process, HAL.address(kAudioProcessPropertyDevices, HAL.input), AudioObjectID(0)).compactMap(HAL.uid)
+        })
     }
 
     /// Changes often come in groups.
@@ -192,6 +267,7 @@ public final class CoreAudioSystem: AudioSystem, @unchecked Sendable {
     private func update() {
         guard !finished else { return }
         listenToDevices()
+        listenToProcesses()
         engine.update()
         if engine.isIncomplete {
             queue.asyncAfter(deadline: .now() + 2) { [weak self] in self?.planUpdate() }
@@ -238,6 +314,7 @@ public final class CoreAudioSystem: AudioSystem, @unchecked Sendable {
             routerOutput: router.map { side($0, HAL.output) } ?? .init(),
             routerOutputInUse: isInUse(router, &outputLastUsed),
             routerMicInUse: isInUse(mic, &micLastUsed),
+            inputsInUse: inputsInUse(),
             microphoneAccess: access,
             howled: engine.howled,
             revision: revision)
@@ -272,7 +349,7 @@ public final class CoreAudioSystem: AudioSystem, @unchecked Sendable {
             kind: kind,
             isHeadphones: plays && isHeadphones(id),
             output: plays ? side(id, HAL.output) : nil,
-            input: records ? side(id, HAL.input) : nil)
+            input: records ? side(id, HAL.input, gain: knobs.first { $0.belongs(to: uid) }?.gain) : nil)
     }
 
     /// Nil for devices that are made of software.
@@ -302,7 +379,7 @@ public final class CoreAudioSystem: AudioSystem, @unchecked Sendable {
         }
     }
 
-    private func side(_ id: AudioObjectID, _ scope: AudioObjectPropertyScope) -> Device.Side {
+    private func side(_ id: AudioObjectID, _ scope: AudioObjectPropertyScope, gain: Float? = nil) -> Device.Side {
         let volume = HAL.address(kAudioHardwareServiceDeviceProperty_VirtualMainVolume, scope)
         let mute = HAL.address(kAudioDevicePropertyMute, scope)
         let hasVolume = HAL.isSettable(id, volume), hasMute = HAL.isSettable(id, mute)
@@ -312,6 +389,7 @@ public final class CoreAudioSystem: AudioSystem, @unchecked Sendable {
             hasVolume: hasVolume,
             hasMute: hasMute,
             volume: level.isFinite ? min(max(level, 0), 1) : 0,
-            muted: hasMute && HAL.value(id, mute, UInt32(0)) == 1)
+            muted: hasMute && HAL.value(id, mute, UInt32(0)) == 1,
+            gain: gain)
     }
 }

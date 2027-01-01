@@ -64,6 +64,7 @@ struct PopupView: View {
                 Text(device.detail(direction)).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
+            if isActive, direction == .input { MicrophoneMeter(level: model.microphoneLevel).frame(width: 130) }
             if model.isMuted(device, direction) {
                 Image(systemName: direction == .output ? "speaker.slash.fill" : "mic.slash.fill").foregroundStyle(.red)
             }
@@ -162,6 +163,7 @@ final class PopupController: NSObject, NSWindowDelegate {
 
     private func open() {
         popup.open()
+        popup.model.show(.popup, true)
         let mouse = NSEvent.mouseLocation
         if let screen = (NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main)?.visibleFrame {
             panel.setFrameOrigin(NSPoint(x: screen.midX - Self.size.width / 2, y: screen.midY - Self.size.height / 2 + screen.height * 0.08))
@@ -179,6 +181,7 @@ final class PopupController: NSObject, NSWindowDelegate {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
         panel.orderOut(nil)
+        popup.model.show(.popup, false)
     }
 
     func windowDidResignKey(_ notification: Notification) { close() }

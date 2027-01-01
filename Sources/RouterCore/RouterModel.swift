@@ -1,4 +1,5 @@
 import Combine
+import Foundation
 
 /// Something the app tells the user, with an optional button.
 public struct Notice: Equatable, Sendable {
@@ -30,7 +31,8 @@ public struct Notice: Equatable, Sendable {
 /// and which routes have to run.
 ///
 /// The Mac's settings change only after something the user did, after a chosen device came or
-/// went, or to undo and redo the app's own changes when it quits and starts.
+/// went, to keep the microphone when macOS changes it along with the output, or to undo and
+/// redo the app's own changes when it quits and starts.
 @MainActor
 public final class RouterModel: ObservableObject {
     @Published public private(set) var snapshot = Snapshot()
@@ -40,25 +42,34 @@ public final class RouterModel: ObservableObject {
     @Published public private(set) var sharesSound = false
     @Published public private(set) var notice: Notice?
 
+    public let microphoneLevel = MicrophoneLevel()
+
     public static let longestDelay = 0.5
     static let driverMissing = "The Router driver isn't installed, so "
 
     private let system: AudioSystem
     private let store: ChoicesStore
     private let openMicrophoneSettings: () -> Void
+    private let now: () -> TimeInterval
     private var started = false
     private var revision = 0
     private var routes: Set<Route> = []
+    /// What the outputs themselves report, by UID.
+    private var hardware: [String: Device.Side] = [:]
     /// The speaker for which the user accepted the risk of a howl.
     private var acceptedSpeaker: String?
     private var asked = false
+    private var visible: Set<Surface> = []
+    private var watched: (isVisible: Bool, microphone: String?) = (false, nil)
 
-    public init(system: AudioSystem, store: ChoicesStore, openMicrophoneSettings: @escaping () -> Void = {}) {
+    public init(system: AudioSystem, store: ChoicesStore, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }, openMicrophoneSettings: @escaping () -> Void = {}) {
         self.system = system
         self.store = store
+        self.now = now
         self.openMicrophoneSettings = openMicrophoneSettings
         choices = store.choices
         system.onChange = { [weak self] in self?.receive($0) }
+        system.onPeak = { [weak self] in self?.receive(peak: $0) }
     }
 
     public func start() { system.start() }
@@ -158,6 +169,7 @@ public final class RouterModel: ObservableObject {
 
     private func choose(_ ids: [String], _ direction: Direction) {
         notice = nil
+        if direction == .input { microphoneBefore = nil }
         choices[direction] = ids
         apply(direction)
         refresh()
@@ -196,6 +208,54 @@ public final class RouterModel: ObservableObject {
         softwareLevelChanged(device, direction)
     }
 
+    /// The gain on the microphone itself, when it has a knob that the app can read.
+    public func gain(_ device: Device) -> Float? { device.input?.gain }
+
+    public func setGain(_ value: Float, _ device: Device) {
+        guard device.input?.gain != nil else { return }
+        let gain = min(max(value, 0), 1)
+        send(.setGain(device.id, gain))
+        change(device.id, .input) { $0.gain = gain }
+    }
+
+    /// The outputs with a volume control, which may or may not work.
+    public var outputsWithVolume: [Device] {
+        devices(.output).filter { hardware[$0.id]?.hasVolume == true && !$0.playsAlone }
+    }
+
+    /// Some outputs accept a volume and then ignore it. Nothing tells them apart, so the user
+    /// does, and the app changes their volume as if they had no control at all.
+    public func setIgnoresVolume(_ ignores: Bool, _ device: Device) {
+        guard snapshot.driverInstalled, var side = hardware[device.id], side.hasVolume,
+              ignores != choices.ignoresVolume.contains(device.id) else { return }
+        notice = nil
+        let key = Choices.key(.output, device.id)
+        let current = self.device(device.id) ?? device
+        let volume = volume(current, .output), muted = isMuted(current, .output)
+        if ignores {
+            guard allowedToListen() else { return }
+            choices.ignoresVolume.insert(device.id)
+            choices.volumes[key] = volume
+            if muted {
+                choices.muted.insert(key)
+                send(.setMuted(.output, device.id, false))
+            }
+            change(device.id, .output) { $0 = Self.withoutControls }
+        } else {
+            choices.ignoresVolume.remove(device.id)
+            choices.volumes[key] = nil
+            choices.muted.remove(key)
+            send(.setVolume(.output, device.id, volume))
+            if side.hasMute { send(.setMuted(.output, device.id, muted)) }
+            side.volume = volume
+            side.muted = side.hasMute && muted
+            change(device.id, .output) { $0 = side }
+        }
+        softwareLevelChanged(device, .output)
+    }
+
+    private static let withoutControls = Device.Side(hasVolume: false, hasMute: false)
+
     private func softwareLevelChanged(_ device: Device, _ direction: Direction) {
         if isActive(device, direction) { apply(direction) }
         refresh()
@@ -222,6 +282,64 @@ public final class RouterModel: ObservableObject {
     public func setDelay(_ seconds: Double, _ device: Device) {
         choices.delays[device.id] = min(max(seconds, 0), Self.longestDelay)
         refresh()
+    }
+
+    // MARK: The level of the microphone
+
+    public enum Surface: Sendable { case menu, popup }
+
+    /// The microphone is measured while an app uses it, and while someone looks. Not all the
+    /// time, because macOS would then always show that the microphone is on.
+    public func show(_ surface: Surface, _ isVisible: Bool) {
+        if isVisible { visible.insert(surface) } else { visible.remove(surface) }
+        watch()
+    }
+
+    /// Measuring would switch a headset to call quality, and wake up a phone.
+    private static func isFreeToMeasure(_ mic: Device) -> Bool { mic.kind != .bluetooth && mic.kind != .phone }
+
+    /// Whether only the permission is missing to show a level.
+    public var levelNeedsPermission: Bool {
+        snapshot.microphoneAccess != .granted && active(.input).first.map(Self.isFreeToMeasure) == true
+    }
+
+    /// Called when the user wants a notification that the microphone is at its limit.
+    public var onMaxed: ((Device) -> Void)?
+    private var notified = -TimeInterval.infinity
+    static let notifiesEvery: TimeInterval = 30
+
+    public func setNotifiesWhenMaxed(_ notifies: Bool) {
+        choices.notifiesWhenMaxed = notifies
+        refresh()
+    }
+
+    private func receive(peak: Float) {
+        guard let id = watched.microphone else { return }
+        let time = now()
+        microphoneLevel.add(peak: peak, at: time)
+        if choices.notifiesWhenMaxed, peak >= MicrophoneLevel.maxed, time - notified >= Self.notifiesEvery, let mic = device(id) {
+            notified = time
+            onMaxed?(mic)
+        }
+    }
+
+    public func askToMeasure() {
+        notice = nil
+        _ = allowedToListen()
+    }
+
+    private func watch() {
+        var microphone: String?, isInUse = false
+        if snapshot.microphoneAccess == .granted, let mic = active(.input).first {
+            isInUse = hearsMic || !snapshot.inputsInUse.isDisjoint(with: [mic.id, RouterDevices.mic])
+            let isOpen = isInUse || routes.contains { $0.source == mic.id }
+            if isInUse || !visible.isEmpty && (isOpen || Self.isFreeToMeasure(mic)) { microphone = mic.id }
+        }
+        microphoneLevel.use(isInUse)
+        guard watched != (!visible.isEmpty, microphone) else { return }
+        if watched.microphone != microphone { microphoneLevel.clear() }
+        watched = (!visible.isEmpty, microphone)
+        system.watch(watched.isVisible, measuring: microphone)
     }
 
     // MARK: Hearing the microphone
@@ -340,6 +458,7 @@ public final class RouterModel: ObservableObject {
         if snapshot[direction] != wanted {
             send(.setDefault(direction, wanted))
             snapshot[direction] = wanted
+            if direction == .output { outputChanged = now() }
         }
     }
 
@@ -375,18 +494,51 @@ public final class RouterModel: ObservableObject {
 
     // MARK: Following the Mac
 
+    /// When an output was chosen or a device came or went. macOS often changes the microphone
+    /// along with that, for example to the one of a headset.
+    private var outputChanged = -TimeInterval.infinity
+    /// The microphone before the last change that came from macOS, and when that was.
+    private var microphoneBefore: (id: String, time: TimeInterval)?
+    static let microphoneFollowsWithin: TimeInterval = 4
+
+    /// Undoes a change of the microphone that nobody asked for. Someone who picks one in
+    /// System Settings does not touch the output at the same moment.
+    private func keepsMicrophone(_ old: Snapshot) -> Bool {
+        let time = now()
+        if snapshot.defaultOutput != old.defaultOutput || Set(snapshot.devices.map(\.id)) != Set(old.devices.map(\.id)) {
+            outputChanged = time
+        }
+        guard time - outputChanged < Self.microphoneFollowsWithin else { return false }
+        if snapshot.defaultInput == old.defaultInput {
+            // The microphone may also have changed just before the output.
+            guard let before = microphoneBefore, outputChanged == time, time - before.time < Self.microphoneFollowsWithin,
+                  device(before.id)?.input != nil else { return false }
+            choices.inputs = [before.id]
+        } else {
+            guard let chosen = choices.inputs.first, device(chosen)?.input != nil else { return false }
+        }
+        microphoneBefore = nil
+        apply(.input)
+        return true
+    }
+
     private func receive(_ new: Snapshot) {
         // Made before our latest command, so it would undo that on the screen.
         guard new.revision >= revision else { return }
         let old = snapshot
         let oldActive = Direction.allCases.map { active($0).map(\.id) }
         snapshot = new
+        hardware = Dictionary(uniqueKeysWithValues: new.devices.compactMap { device in device.output.map { (device.id, $0) } })
+        if new.driverInstalled, new.microphoneAccess != .denied {
+            for id in choices.ignoresVolume where hardware[id] != nil { change(id, .output) { $0 = Self.withoutControls } }
+        }
 
         if !started {
             started = true
             Direction.allCases.forEach(launch)
         } else {
-            for (direction, before) in zip(Direction.allCases, oldActive) {
+            let keepsMicrophone = keepsMicrophone(old)
+            for (direction, before) in zip(Direction.allCases, oldActive) where direction == .output || !keepsMicrophone {
                 follow(direction, old: old, activeBefore: before)
             }
         }
@@ -435,6 +587,7 @@ public final class RouterModel: ObservableObject {
         // picked a replacement by itself, and the choice stays for when the device is back.
         if current != old[direction], let current, let device = device(current), device[direction] != nil,
            sameDevices || nothingMissing, choices[direction] != [current] {
+            if direction == .input, let before = choices.inputs.first { microphoneBefore = (before, now()) }
             adopt(current, direction)
             // Shared sound has to pass through the Router, on to the device just chosen.
             if sharesSound { apply(direction) }
@@ -458,6 +611,7 @@ public final class RouterModel: ObservableObject {
             routes = wanted
             send(.setRoutes(wanted))
         }
+        watch()
         if store.choices != choices { store.choices = choices }
     }
 

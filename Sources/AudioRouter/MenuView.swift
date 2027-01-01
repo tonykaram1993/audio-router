@@ -127,16 +127,32 @@ private struct DeviceRow: View {
                     .padding(.leading, 34)
                     .opacity(isActive ? 1 : 0.55)
             }
-            if isActive, direction == .output, model.isCombined {
-                HStack(spacing: 8) {
-                    Text("Delay").font(.caption).foregroundStyle(.secondary)
-                    Slider(value: Binding(get: { model.delay(device) }, set: { model.setDelay($0, device) }), in: 0...RouterModel.longestDelay)
-                        .controlSize(.mini).accessibilityLabel("\(device.name) delay")
-                    Text("\(Int((model.delay(device) * 1000).rounded())) ms")
-                        .font(.caption).monospacedDigit().foregroundStyle(.secondary).frame(width: 46, alignment: .trailing)
+            if direction == .input, let gain = model.gain(device) {
+                extra("Knob", "\(Int((gain * 100).rounded()))%", device, value: Binding(get: { Double(gain) }, set: { model.setGain(Float($0), device) }), in: 0...1)
+                    .help("The gain on the microphone itself, which its own knob changes too")
+                    .opacity(isActive ? 1 : 0.55)
+            }
+            if isActive, direction == .input {
+                if model.levelNeedsPermission {
+                    Button("Show level…", action: model.askToMeasure)
+                        .buttonStyle(.link).font(.caption).padding(.leading, 34)
+                        .help("macOS asks whether Audio Router may use the microphone")
+                } else {
+                    MicrophoneMeter(level: model.microphoneLevel).padding(.leading, 60)
                 }
-                .padding(.leading, 34)
+            }
+            if isActive, direction == .output, model.isCombined {
+                extra("Delay", "\(Int((model.delay(device) * 1000).rounded())) ms", device, value: Binding(get: { model.delay(device) }, set: { model.setDelay($0, device) }), in: 0...RouterModel.longestDelay)
             }
         }
+    }
+
+    private func extra(_ title: String, _ text: String, _ device: Device, value: Binding<Double>, in range: ClosedRange<Double>) -> some View {
+        HStack(spacing: 8) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Slider(value: value, in: range).controlSize(.mini).accessibilityLabel("\(device.name) \(title.lowercased())")
+            Text(text).font(.caption).monospacedDigit().foregroundStyle(.secondary).frame(width: 46, alignment: .trailing)
+        }
+        .padding(.leading, 34)
     }
 }
