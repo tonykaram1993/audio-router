@@ -36,6 +36,7 @@ The README says what the app does and how it is built up. This file holds what y
 - macOS ties "Open at login" to the folder and the exact build that turned it on, because the app has no Apple certificate. After a move or a rebuild, the switch in the settings shows off and fails with "Operation not permitted", while the old entry stays. `install-app.sh` replaces the entry through System Events.
 - macOS changes the default device a moment after it is told to. `setDefault` waits for that.
 - Some USB microphones report a volume of infinity, which means silence.
+- macOS saves the app's icon by bundle ID, per size. If it looks for one while the app is missing, it saves a blank icon, and no rebuild, new version or new path clears it. That is why `build-app.sh` swaps the new app in. Finder can show the right icon while notifications show the blank one. Clearing it means resetting the icon cache of macOS: ask the user first.
 - Screenshots carry the color profile of the display, with its name. The app converts them to sRGB.
 
 ## Tested on a real Mac
