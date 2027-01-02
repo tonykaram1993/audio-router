@@ -77,6 +77,7 @@ You need macOS 15 or later and Apple's Command Line Tools (`xcode-select --insta
 ```sh
 scripts/test.sh             # runs all tests, installs nothing
 scripts/build-app.sh        # builds "build/Audio Router.app"
+scripts/install-app.sh      # builds it, moves it to /Applications and opens it
 scripts/install-driver.sh   # asks first, needs your password and a restart
 scripts/create-certificate.sh   # optional, see Permission
 scripts/uninstall-driver.sh

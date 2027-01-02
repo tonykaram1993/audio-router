@@ -6,6 +6,7 @@ The README says what the app does and how it is built up. This file holds what y
 
 - `scripts/test.sh` runs every test in a few seconds: driver, engine (also with sanitizers) and logic. It installs nothing. Run it after every change.
 - `scripts/build-app.sh` makes `build/Audio Router.app`. Quit the running app first, because the build replaces it. Stop it with a plain `kill <pid>` of that one process: it then puts macOS back on real devices. Never use `kill -9`.
+- `scripts/install-app.sh` builds the app and puts it in `/Applications`, where the copy in daily use is. It quits and reopens the running app, so there is a short gap in the sound when the Router is in use: ask the user first.
 - `swift run AudioRouter --demo` runs with made up devices. `--list-devices` prints what the app sees on this Mac and changes nothing. `--render-snapshots <folder>` draws the interface into images, which is also how `docs/images` is made.
 - Only the Command Line Tools are needed. Without Xcode, SwiftUI's `@State` macro is missing, so views use `ObservableObject`.
 - Changing `driver/` needs `scripts/install-driver.sh`, a password and a restart of the Mac. Ask the user first. Never kill `coreaudiod`.
@@ -32,6 +33,7 @@ The README says what the app does and how it is built up. This file holds what y
 - The Yeti X accepts an output volume and ignores it. Nothing tells such a device apart, so there is a setting for it.
 - The Yeti X has two microphone levels: its knob (Logitech HID++, `MicrophoneKnobs.swift`) and the USB volume that macOS shows. It does not report when the knob turns, so the app asks every 0.4 s while the menu or popup is open.
 - It also has two mutes: its button, with the red light, and the USB mute that macOS shows. Neither follows the other. The app sets only the button's, because with both on, pressing the button would not unmute. If the microphone refuses, `CoreAudioSystem` uses the USB mute. That is not decided in `RouterCore`, because it also has to work while the app quits. It was tested only with a made up refusal.
+- macOS ties "Open at login" to the folder and the exact build that turned it on, because the app has no Apple certificate. After a move or a rebuild, the switch in the settings shows off and fails with "Operation not permitted", while the old entry stays. `install-app.sh` replaces the entry through System Events.
 - macOS changes the default device a moment after it is told to. `setDefault` waits for that.
 - Some USB microphones report a volume of infinity, which means silence.
 - Screenshots carry the color profile of the display, with its name. The app converts them to sRGB.
